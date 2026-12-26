@@ -15,10 +15,15 @@ fn bin() -> String {
     std::env::var("CG_SANDBOX_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_context-garden-app").into())
 }
 
+/// CG_REQUIRE_SANDBOX (comma-separated modes) turns a skip into a failure, so CI
+/// cannot pass by skipping a mode it is meant to test.
 fn supported(mode: &str) -> bool {
     let out = Command::new(bin()).args(["--cg-sandbox", mode, "probe"]).output().unwrap();
     if !out.status.success() {
-        eprintln!("skipping {mode} mode: {}", String::from_utf8_lossy(&out.stderr).trim());
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let required = std::env::var("CG_REQUIRE_SANDBOX").unwrap_or_default();
+        assert!(!required.split(',').any(|m| m == mode), "{mode} mode is required here but does not work: {why}");
+        eprintln!("skipping {mode} mode: {why}");
     }
     out.status.success()
 }
