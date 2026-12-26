@@ -7,6 +7,12 @@ import { openActivity } from "./netactivity.js";
 // proxy. On Linux an OS sandbox leaves that proxy as agent terminals' only way out.
 
 const KIND = { allow: "Allow list", deny: "Deny list" };
+
+/** What the per-garden switch does (garden settings and the plant page). */
+export const SANDBOX_HELP = "Agent terminals of this garden run in an OS sandbox whose only way out is the app's proxy: "
+  + "every connection is checked against the garden's lists below, and anything they do not cover is asked about. "
+  + "Nothing is allowed until you allow it. Applies to agent terminals started or resumed after the change; plain "
+  + "terminals are never sandboxed.";
 const HELP = "One entry per line: a hostname (api.github.com), a domain with all its subdomains "
   + "(*.github.com) or an IP range in CIDR form (10.0.0.0/8, 2001:db8::/32). No URLs, paths or ports. "
   + "Deny lists win over allow lists.";
@@ -16,6 +22,7 @@ export async function networkPanel() {
   const root = h("div", { class: "network" });
   let cfg = await api.netConfig();
   let mode = await api.netMode();
+  const names = await api.gardens().then((gs) => Object.fromEntries(gs.map((g) => [g.id, g.name]))).catch(() => ({}));
   const apply = (next) => { cfg = next; mode = { ...mode, fallback_agreed: next.fallback_agreed }; draw(); };
   const run = (p, done) => p.then((c) => { apply(c); if (done) toast(done); }).catch((e) => toast(errText(e), "error"));
 
@@ -61,8 +68,8 @@ export async function networkPanel() {
           + "names resolve only through the proxy."),
         why("Namespace mode", mode.namespace_error),
         h("p", { class: "small" }, mode.fallback_agreed
-          ? "You agreed: agent terminals start in the fallback while the layer is on."
-          : "Until you agree, agent terminals do not start while the layer is on."),
+          ? "You agreed: agent terminals of sandboxed gardens start in the fallback."
+          : "Until you agree, agent terminals of sandboxed gardens do not start."),
         h("div", { class: "row end" }, agree));
     }
     if (mode.mode === "seatbelt") {
@@ -75,8 +82,8 @@ export async function networkPanel() {
     if (mode.mode === "none") {
       return h("div", { class: "card net-mode" },
         h("p", { class: "small warn" }, mode.error
-          ? "The macOS sandbox does not work on this Mac, so agent terminals do not start while the layer is on."
-          : "Neither sandbox works on this system, so agent terminals do not start while the layer is on."),
+          ? "The macOS sandbox does not work on this Mac, so agent terminals of sandboxed gardens do not start."
+          : "Neither sandbox works on this system, so agent terminals of sandboxed gardens do not start."),
         why("Reason", mode.error), why("Namespace mode", mode.namespace_error), why("Landlock fallback", mode.landlock_error));
     }
     return h("div", { class: "card net-mode" },
@@ -94,17 +101,16 @@ export async function networkPanel() {
   }
 
   function draw() {
-    const box = h("input", {
-      type: "checkbox", checked: cfg.enabled,
-      onchange: () => run(api.netSetEnabled(box.checked)),
-    });
+    const on = cfg.sandboxed.map((id) => names[id] || id);
     const add = (kind) => run(api.netSaveList({ id: "", name: kind === "allow" ? "New allow list" : "New deny list", kind, entries: [], builtin: false }));
     root.replaceChildren(
-      h("label", { class: "check" }, box, "Network security layer"),
+      h("h3", {}, "Sandbox"),
       h("p", { class: "faint small" },
-        "Off by default. When on, agent terminals started or resumed afterwards reach the network through the app's "
-        + "proxy, which applies the open garden's lists and asks about anything they do not cover (declined after 60 s "
+        "Switched on per garden, in the garden's settings (Network) or when planting it; off unless you turn it on. "
+        + "A sandboxed garden's agent terminals, started or resumed afterwards, reach the network only through the app's "
+        + "proxy, which applies the garden's lists and asks about anything they do not cover (declined after 60 s "
         + "without an answer). Nothing is allowed until you allow it."),
+      h("p", { class: "small net-on" }, on.length ? `Sandboxed: ${on.join(", ")}` : "No garden is sandboxed."),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: () => openActivity() }, "Show network activity")),
       changedBox() || "",
       modeBox(),
@@ -148,14 +154,27 @@ export async function gardenNetworkPanel(garden) {
       })
       .catch((e) => { out.className = "small warn"; out.textContent = errText(e); });
     host.addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
+    const sandbox = h("input", {
+      type: "checkbox", checked: cfg.sandboxed.includes(garden.id),
+      onchange: () => api.netSetGardenSandbox(garden.id, sandbox.checked)
+        .then((c) => {
+          cfg = c;
+          draw();
+          toast(sandbox.checked ? "Sandbox on: applies to agent terminals started or resumed from now on"
+            : "Sandbox off: applies to agent terminals started or resumed from now on");
+        })
+        .catch((e) => { sandbox.checked = !sandbox.checked; toast(errText(e), "error"); }),
+    });
     root.replaceChildren(
+      h("label", { class: "check net-switch" }, sandbox, `Sandbox ${garden.name}'s agents`),
+      h("p", { class: "faint small" }, SANDBOX_HELP),
       h("p", { class: "muted small" }, `Lists combined for ${garden.name}. Deny wins, then allow; anything else is asked about, `
         + "so with no list selected every connection is asked about. "
         + "Edit the lists in the app settings (Network tab)."),
       ...(cfg.lists.length ? boxes : [h("p", { class: "faint small" }, "No lists yet.")]),
       h("div", { class: "row" }, host, h("button", { class: "btn", onclick: check }, "Check"), out),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: () => openActivity({ garden: garden.id }) }, "Show this garden's network activity")),
-      cfg.enabled ? null : h("p", { class: "faint small" }, "The network security layer is off (app settings → Network)."));
+      h("p", { class: "faint small" }, "How the sandbox is enforced on this machine, and every list: app settings → Network."));
   }
   draw();
   return root;

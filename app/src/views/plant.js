@@ -2,6 +2,7 @@ import { api } from "../api.js";
 import { h, toast, errText, setCrumbs } from "../ui.js";
 import { skillPicker } from "./skills.js";
 import { cloneBoard, planList } from "./cloning.js";
+import { SANDBOX_HELP } from "./network.js";
 
 const lines = (text) => text.split("\n").map((s) => s.trim()).filter(Boolean);
 export const slug = (name) => name.trim().toLowerCase().replace(/[^a-z0-9._]+/g, "-").replace(/^[-._]+|[-._]+$/g, "");
@@ -51,6 +52,7 @@ export async function renderPlant(app) {
   }, "Browse");
   const sources = h("textarea", { rows: 6, class: "mono", placeholder: SOURCES_HINT });
   const flat = h("input", { type: "checkbox" });
+  const sandbox = h("input", { type: "checkbox", name: "sandbox" });
   const flatHelp = "Off: repos from groups keep their structure, e.g. platform/backend/api. "
     + "On: every repo sits directly in the garden folder; clashing names get their group as prefix.";
 
@@ -94,6 +96,10 @@ export async function renderPlant(app) {
         name: name.value, root: a.root, layout: a.flat ? "flat" : "nested", protocol: a.protocol,
         repoInputs: plan?.repo_inputs ?? [], groupInputs: plan?.group_inputs ?? [], repos: plan?.repos ?? [],
       });
+      if (sandbox.checked) {
+        await api.netSetGardenSandbox(garden.id, true)
+          .catch((e) => toast(`Garden planted, but its sandbox is not on: ${errText(e)}. Turn it on in the garden's settings (Network).`, "error"));
+      }
       stopWatching = await growing(app, garden);
     } catch (e) {
       toast(errText(e), "error");
@@ -117,6 +123,8 @@ export async function renderPlant(app) {
           h("span", { class: "info", title: flatHelp }, "i")),
         h("span", { class: "faint small", title: "https:// sources clone over HTTPS, git@ and ssh:// sources over SSH; a bare host like github.com/acme uses SSH" },
           "Clones over the protocol you type")),
+      h("label", { class: "check", title: SANDBOX_HELP }, sandbox, "Sandbox this garden's agents",
+        h("span", { class: "info", title: SANDBOX_HELP }, "i")),
       h("div", { class: "row end" }, go)),
     preview);
   return () => stopWatching?.();

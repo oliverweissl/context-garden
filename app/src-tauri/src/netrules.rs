@@ -47,9 +47,14 @@ pub struct List {
 /// network.json: the switch, the lists, and which lists each garden uses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NetConfig {
-    /// Off by default (requirement 2).
-    #[serde(default)]
+    /// The old app-wide switch: read once to turn it into per-garden ones
+    /// (`migrate`), never written again.
+    #[serde(default, skip_serializing)]
     pub enabled: bool,
+    /// Gardens whose agent terminals run in the sandbox. Off unless the user turns it
+    /// on for a garden, in its settings or when planting it.
+    #[serde(default)]
+    pub sandboxed: Vec<String>,
     #[serde(default)]
     pub lists: Vec<List>,
     /// garden id -> list ids. A garden not listed uses no list: everything is asked about.
@@ -63,7 +68,7 @@ pub struct NetConfig {
 
 impl Default for NetConfig {
     fn default() -> Self {
-        let mut c = NetConfig { enabled: false, lists: vec![], gardens: BTreeMap::new(), fallback_agreed: false };
+        let mut c = NetConfig { enabled: false, sandboxed: vec![], lists: vec![], gardens: BTreeMap::new(), fallback_agreed: false };
         c.ensure_builtin();
         c
     }
@@ -85,6 +90,33 @@ impl NetConfig {
         if !self.lists.iter().any(|l| l.id == BUILTIN) {
             self.lists.insert(0, builtin_list());
         }
+    }
+
+    /// Whether a garden's agent terminals start in the sandbox.
+    pub fn is_sandboxed(&self, garden: &str) -> bool {
+        self.sandboxed.iter().any(|g| g == garden)
+    }
+
+    pub fn set_sandboxed(&mut self, garden: &str, on: bool) {
+        self.sandboxed.retain(|g| g != garden);
+        if on {
+            self.sandboxed.push(garden.to_string());
+        }
+    }
+
+    /// A file from before the per-garden switch: an app-wide "on" becomes "on" for
+    /// every garden there is, so none loses its sandbox. True when something changed.
+    pub fn migrate(&mut self, gardens: &[String]) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.enabled = false;
+        for g in gardens {
+            if !self.is_sandboxed(g) {
+                self.sandboxed.push(g.clone());
+            }
+        }
+        true
     }
 
     /// The ids of the lists a garden uses.
@@ -437,9 +469,28 @@ mod tests {
     }
 
     #[test]
+    fn the_sandbox_is_switched_per_garden_and_the_old_switch_carries_over() {
+        let mut c = NetConfig::default();
+        c.set_sandboxed("a", true);
+        c.set_sandboxed("a", true);
+        assert!(c.is_sandboxed("a") && !c.is_sandboxed("b"));
+        assert_eq!(c.sandboxed.len(), 1);
+        c.set_sandboxed("a", false);
+        assert!(!c.is_sandboxed("a"));
+        // The app-wide switch of older files: on for every garden, and not written again.
+        let mut old: NetConfig = serde_json::from_str(r#"{"enabled": true, "lists": []}"#).unwrap();
+        assert!(old.migrate(&["a".into(), "b".into()]));
+        assert!(old.is_sandboxed("a") && old.is_sandboxed("b") && !old.enabled);
+        assert!(!old.migrate(&["c".into()]), "only once");
+        assert!(!serde_json::to_string(&old).unwrap().contains("enabled"));
+        let mut off: NetConfig = serde_json::from_str(r#"{"enabled": false}"#).unwrap();
+        assert!(!off.migrate(&["a".into()]) && off.sandboxed.is_empty());
+    }
+
+    #[test]
     fn lists_combine_per_garden_and_builtin_stays() {
         let mut c = NetConfig::default();
-        assert!(!c.enabled);
+        assert!(!c.is_sandboxed("g"), "off unless turned on for the garden");
         // Nothing is allowed until the user picks lists, not even the agents' own hosts.
         assert!(c.garden_ids("g").is_empty());
         assert_eq!(decide(&c.garden_lists("g"), "api.anthropic.com", &[]), Decision::Ask);

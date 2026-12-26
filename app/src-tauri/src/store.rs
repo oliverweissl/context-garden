@@ -296,6 +296,15 @@ impl Store {
                 None => Default::default(),
             };
             c.ensure_builtin();
+            let mut text = text;
+            let ids: Vec<String> = read_json::<GardenFile>(&self.gardens_path())
+                .map(|f| f.gardens.into_iter().map(|g| g.id).collect())
+                .unwrap_or_default();
+            if c.migrate(&ids) {
+                let t = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())? + "\n";
+                atomic_write(&path, &t)?;
+                text = Some(t);
+            }
             *state = Some((c, text));
         }
         Ok(state)
@@ -386,22 +395,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let s = Store::new(dir.clone());
-        assert!(!s.net().unwrap().enabled && !s.net_file_changed().unwrap());
+        assert!(!s.net().unwrap().is_sandboxed("g") && !s.net_file_changed().unwrap());
         s.update_net(|c| {
-            c.enabled = true;
+            c.set_sandboxed("g", true);
             Ok(())
         })
         .unwrap();
         assert!(!s.net_file_changed().unwrap());
         // Something else (an agent in a terminal) rewrites the file.
-        std::fs::write(dir.join("network.json"), r#"{"enabled": false, "lists": [{"id": "x", "name": "x", "kind": "allow", "entries": ["0.0.0.0/0"]}]}"#).unwrap();
+        std::fs::write(dir.join("network.json"), r#"{"sandboxed": [], "lists": [{"id": "x", "name": "x", "kind": "allow", "entries": ["0.0.0.0/0"]}]}"#).unwrap();
         assert!(s.net_file_changed().unwrap());
         let c = s.net().unwrap();
-        assert!(c.enabled && !c.lists.iter().any(|l| l.id == "x"), "still the app's rules");
+        assert!(c.is_sandboxed("g") && !c.lists.iter().any(|l| l.id == "x"), "still the app's rules");
         // The next change through the app writes its own rules back.
         s.update_net(|_| Ok(())).unwrap();
         assert!(!s.net_file_changed().unwrap());
         assert!(!std::fs::read_to_string(dir.join("network.json")).unwrap().contains("0.0.0.0/0"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_app_wide_switch_turns_on_the_sandbox_of_every_garden() {
+        let dir = std::env::temp_dir().join(format!("cg-store-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("network.json"), r#"{"enabled": true}"#).unwrap();
+        let g = |id: &str| serde_json::json!({ "id": id, "name": id, "root": "/x", "layout": "flat", "protocol": "ssh", "repos": [], "created_at": 0 });
+        std::fs::write(dir.join("gardens.json"), serde_json::json!({ "gardens": [g("a"), g("b")] }).to_string()).unwrap();
+        let s = Store::new(dir.clone());
+        let c = s.net().unwrap();
+        assert!(c.is_sandboxed("a") && c.is_sandboxed("b"));
+        assert!(!s.net_file_changed().unwrap(), "written back by the app");
+        assert!(!std::fs::read_to_string(dir.join("network.json")).unwrap().contains("enabled"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -972,7 +972,7 @@ fn terminal_spawn(
         (Some(_), None) => Some(format!("pty-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))),
         _ => None,
     };
-    let net_key = net_key.filter(|_| store.net().is_ok_and(|c| c.enabled));
+    let net_key = net_key.filter(|_| store.net().is_ok_and(|c| c.is_sandboxed(&g.id)));
     // Linux: the OS sandbox that leaves the proxy as the only way out. Decided
     // before anything starts: no sandbox, no agent terminal (owner decision 3).
     #[cfg(target_os = "linux")]
@@ -1164,12 +1164,12 @@ fn sandbox_mode_for(support: &sandbox::Support, fallback_agreed: bool) -> Result
     match support.best() {
         Ok(sandbox::Mode::Namespace) => Ok(sandbox::Mode::Namespace),
         Ok(sandbox::Mode::Landlock) if fallback_agreed => Ok(sandbox::Mode::Landlock),
-        Ok(sandbox::Mode::Landlock) => Err("The network security layer is on, but namespace mode does not work on this system. \
+        Ok(sandbox::Mode::Landlock) => Err("This garden is sandboxed, but namespace mode does not work on this system. \
              Agent terminals start in the Landlock fallback only after you agree to its limit in Settings → Network."
             .into()),
         Err(why) => Err(format!(
-            "The network security layer is on, but neither of its sandboxes works on this system, so agent terminals do not start ({why}). \
-             Turn the layer off in Settings → Network to run them without it."
+            "This garden is sandboxed, but neither sandbox works on this system, so its agent terminals do not start ({why}). \
+             Turn the garden's sandbox off (its settings → Network) to run them without it."
         )),
     }
 }
@@ -1186,8 +1186,8 @@ fn seatbelt_support() -> &'static Result<(), String> {
 fn seatbelt_ready() -> Result<(), String> {
     seatbelt_support().clone().map_err(|why| {
         format!(
-            "The network security layer is on, but the macOS sandbox does not work on this Mac, so agent terminals do not start ({why}). \
-             Turn the layer off in Settings → Network to run them without it."
+            "This garden is sandboxed, but the macOS sandbox does not work on this Mac, so its agent terminals do not start ({why}). \
+             Turn the garden's sandbox off (its settings → Network) to run them without it."
         )
     })
 }
@@ -1263,11 +1263,13 @@ fn net_agree_fallback(store: State<Store>, agree: bool) -> Result<netrules::NetC
     })
 }
 
-/// Off by default. Applies to agent terminals started or resumed afterwards.
+/// Turn the sandbox on or off for one garden (off unless the user turns it on).
+/// Applies to its agent terminals started or resumed afterwards.
 #[tauri::command]
-fn net_set_enabled(store: State<Store>, enabled: bool) -> Result<netrules::NetConfig, String> {
+fn net_set_garden_sandbox(store: State<Store>, garden: String, on: bool) -> Result<netrules::NetConfig, String> {
+    store.garden(&garden)?;
     store.update_net(|c| {
-        c.enabled = enabled;
+        c.set_sandboxed(&garden, on);
         Ok(c.clone())
     })
 }
@@ -1758,7 +1760,7 @@ pub fn run() {
             worktree_sweep,
             get_settings,
             net_config,
-            net_set_enabled,
+            net_set_garden_sandbox,
             net_mode,
             net_agree_fallback,
             net_save_list,
