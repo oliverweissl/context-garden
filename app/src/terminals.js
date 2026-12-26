@@ -518,7 +518,9 @@ class Pane {
     this.started = now();
     /** Plugin stamps the agent started with, by plugin id (null until known). */
     this.stamps = null;
-    this.state = { live: true, stale: "", noCredits: false, queued: 0 };
+    this.state = { live: true, stale: "", net: "", noCredits: false, queued: 0 };
+    /** Whether the agent started in its garden's sandbox (null: unknown, or a plain shell). */
+    this.net = null;
     this.recent = "";
     this.decoder = new TextDecoder();
     this.lastInput = 0;
@@ -791,13 +793,15 @@ class Pane {
       if (this.opts.login) {
         this.id = await api.login({ profile: this.opts.login, ...size }, out, exit);
       } else {
-        const { id, worktree } = await api.spawn(
+        const { id, worktree, net } = await api.spawn(
           { garden: this.ws.gardenId, key: this.opts.key, title: this.opts.title, cwd: this.opts.cwd, worktree: this.opts.worktree, agent: this.opts.agent,
             profile: this.opts.profile, session: this.opts.session, resume: !!this.opts.resume,
             flags: this.opts.flags, env: this.opts.env, ...size },
           out, exit);
         this.id = id;
         this.showWorktree(worktree);
+        this.net = net ?? null;
+        if (netSwitched.has(this.ws.gardenId)) this.checkNet(netSwitched.get(this.ws.gardenId)); // switched while this was starting
       }
       this.term.focus();
       if (this.agent && this.ws.gardenId) {
@@ -838,6 +842,14 @@ class Pane {
     this.mark({ stale: changed.length ? `Runs older plugins than installed: ${changed.join(", ")}. Close and resume to load them.` : "" });
   }
 
+  /** Yellow when the garden's sandbox was switched after this agent started: a running terminal keeps its setting. */
+  checkNet(on) {
+    if (this.net == null) return;
+    this.mark({ net: this.net === on ? ""
+      : on ? "Started before this garden's sandbox was turned on, so it is not sandboxed. Close and resume to sandbox it."
+        : "Started in this garden's sandbox and still in it. Close and resume to run it without the sandbox." });
+  }
+
   /** Its own git worktree (see worktrees.rs), remembered so a resume reopens it. */
   showWorktree(path) {
     if ((path || null) !== (this.opts.worktree || null)) {
@@ -860,10 +872,10 @@ class Pane {
     const was = this.state.stale;
     Object.assign(this.state, change);
     if (this.state.stale !== was) window.dispatchEvent(new Event(STALE_CHANGED));
-    const { live, stale, noCredits, queued } = this.state;
+    const { live, stale, net, noCredits, queued } = this.state;
     const [cls, tip] = noCredits ? ["out", "Out of credits: the agent reports its usage limit"]
       : !live ? ["", "Exited"]
-        : stale ? ["stale", stale]
+        : net || stale ? ["stale", [net, stale].filter(Boolean).join(" ")]
           : ["live", "Running"];
     this.status.className = `pane-status ${cls}`;
     this.status.title = queued && live ? `${tip}. ${queued} message${queued > 1 ? "s" : ""} from other agents waiting until you are done` : tip;
@@ -1012,6 +1024,17 @@ export function staleTerminals() {
   return [...workspaces.entries()].flatMap(([garden, ws]) => ws.panes
     .filter((p) => p.state.live && p.state.stale)
     .map((p) => ({ garden, title: p.opts.title, why: p.state.stale })));
+}
+
+/** Garden id -> its sandbox switch, as last changed while this window is open. */
+const netSwitched = new Map();
+
+/** Mark a garden's terminals that started under its other sandbox setting; call once per window. */
+export function initNetMarker() {
+  api.on("net-changed", ({ payload: { garden, on } }) => {
+    netSwitched.set(garden, on);
+    for (const ws of workspaces.values()) if (ws.gardenId === garden) ws.panes.forEach((p) => p.checkNet(on));
+  });
 }
 
 /** Whether terminal `key` lives in this window. */

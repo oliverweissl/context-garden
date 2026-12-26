@@ -74,7 +74,10 @@ Single repo URLs and local folders need neither `gh` nor `glab`.
 **Then:** add your accounts (optional; the app signs in through the agent CLI and installs the
 skills into each), start a garden from repos, folders, GitLab groups or GitHub orgs, take the
 recommended skills, and open agents side by side. Apart from the skills it installs nothing,
-never touches agent credentials, and shows a button when a newer release or newer skills are out. More:
+never touches agent credentials, and shows a button when a newer release or newer skills are out.
+Each garden can sandbox its agents (off unless you turn it on): no connection leaves unless you
+allow it, through allow and deny lists or a prompt, and agents change only the garden's files and
+see no credentials. Enforced on Linux and macOS, not yet on Windows. More:
 [`app/README.md`](app/README.md).
 
 ### Option 2: Skills only

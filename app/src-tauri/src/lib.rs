@@ -883,6 +883,8 @@ struct Spawned {
     id: u32,
     /// The agent worktree the terminal runs in, if any.
     worktree: Option<String>,
+    /// Whether an agent terminal started in its garden's sandbox (None: a plain shell).
+    net: Option<bool>,
 }
 
 #[tauri::command]
@@ -1029,7 +1031,7 @@ fn terminal_spawn(
     if let Some(k) = &net_key {
         net.set_pty(k, id);
     }
-    Ok(Spawned { id, worktree })
+    Ok(Spawned { id, worktree, net: who.is_some().then_some(net_key.is_some()) })
 }
 
 /// The proxy variables of an agent terminal: every common spelling, and loopback
@@ -1332,12 +1334,15 @@ fn net_file_defaults() -> (Vec<String>, Vec<String>) {
 /// Turn the sandbox on or off for one garden (off unless the user turns it on).
 /// Applies to its agent terminals started or resumed afterwards.
 #[tauri::command]
-fn net_set_garden_sandbox(store: State<Store>, garden: String, on: bool) -> Result<netrules::NetConfig, String> {
+fn net_set_garden_sandbox(app: AppHandle, store: State<Store>, garden: String, on: bool) -> Result<netrules::NetConfig, String> {
     store.garden(&garden)?;
-    store.update_net(|c| {
+    let cfg = store.update_net(|c| {
         c.set_sandboxed(&garden, on);
         Ok(c.clone())
-    })
+    })?;
+    // Every window marks this garden's terminals that started under the other setting.
+    let _ = app.emit("net-changed", serde_json::json!({ "garden": garden, "on": on }));
+    Ok(cfg)
 }
 
 /// Create (empty id) or replace a list; its entries are checked and normalized.

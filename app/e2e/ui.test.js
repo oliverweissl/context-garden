@@ -195,6 +195,27 @@ ui("an uncovered connection asks in the terminal's window with four answers (#81
   await page.waitForFunction(() => !document.querySelector(".net-prompt"));
 });
 
+ui("switching a garden's sandbox marks its running agent terminals until it is switched back (#81)", async () => {
+  await open("#/garden/payments-platform");
+  await page.waitForSelector(".resume-bar");
+  await clickText(".resume-bar button", "Resume all");
+  await page.waitForSelector(".pane-status.live");
+  const marked = () => page.$$eval(".pane-status", (els) => els.filter((e) => /garden's sandbox/.test(e.title)).length);
+  assert.equal(await marked(), 0);
+  await page.click("#settings");
+  await page.waitForSelector("dialog.modal[open] .settings-tabs");
+  // The garden's own Network tab comes first; the app's is the last tab.
+  await clickText(".settings-tabs button", "Network");
+  await page.waitForSelector(".network .net-switch");
+  await page.click(".network .net-switch input");
+  await page.waitForFunction(() => /Started before this garden's sandbox was turned on/.test(document.querySelector(".pane-status.stale")?.title));
+  const agents = await marked();
+  const panes = (await page.$$(".pane")).length;
+  assert.ok(agents >= 1 && agents < panes, `agents only, not the shell: ${agents} of ${panes}`);
+  await page.click(".network .net-switch input");
+  await page.waitForFunction(() => ![...document.querySelectorAll(".pane-status")].some((e) => /garden's sandbox/.test(e.title)));
+});
+
 ui("the Orchestrate view lists the open agent terminals", async () => {
   await open("#/garden/payments-platform");
   await page.waitForSelector(".resume-bar");

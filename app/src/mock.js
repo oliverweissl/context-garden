@@ -142,13 +142,13 @@ const handlers = {
   update_account_plugin: () => null,
   terminal_locations: ({ panes }) => Object.fromEntries(panes.map((p) => [p.key, "ledger"])),
   terminal_spawn: ({ onEvent, ...args }) => {
-    const { agent, profile } = args;
+    const { agent, profile, garden } = args;
     spawned.push(args);
     // Agents print steps for the user, so the checklist chip shows up (checklist.js).
     const text = agent || profile ? MOCK_AGENT : "mock terminal $ ";
     const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(text)));
     setTimeout(() => onEvent.onmessage({ event: "output", data: b64 }), 50);
-    return { id: 1, worktree: null };
+    return { id: 1, worktree: null, net: agent || profile ? mockNet.sandboxed.includes(garden) : null };
   },
   worktree_release: () => null,
   worktree_sweep: () => [],
@@ -158,7 +158,7 @@ const handlers = {
   get_settings: () => ({ worktrees: true }),
   // Network rules (#81): just enough to click through the Network tabs in a browser.
   net_config: () => mockNet,
-  net_set_garden_sandbox: ({ garden, on }) => ((mockNet = { ...mockNet, sandboxed: [...mockNet.sandboxed.filter((g) => g !== garden), ...(on ? [garden] : [])] }), mockNet),
+  net_set_garden_sandbox: ({ garden, on }) => ((mockNet = { ...mockNet, sandboxed: [...mockNet.sandboxed.filter((g) => g !== garden), ...(on ? [garden] : [])] }), emit("net-changed", { garden, on }), mockNet),
   net_set_garden_files: ({ garden, rules }) => {
     const bad = [...rules.writable, ...rules.hidden, ...rules.visible].find((p) => !p.startsWith("/") && !p.startsWith("~/"));
     if (bad) return Promise.reject(`${bad}: give a full path (or one starting with ~/)`);

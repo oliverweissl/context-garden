@@ -191,8 +191,8 @@ export async function gardenNetworkPanel(garden) {
         .then((c) => {
           cfg = c;
           draw();
-          toast(sandbox.checked ? "Sandbox on: applies to agent terminals started or resumed from now on"
-            : "Sandbox off: applies to agent terminals started or resumed from now on");
+          toast(sandbox.checked ? "Sandbox on: applies to agent terminals started or resumed from now on (running ones get a yellow dot)"
+            : "Sandbox off: applies to agent terminals started or resumed from now on (running ones get a yellow dot)");
         })
         .catch((e) => { sandbox.checked = !sandbox.checked; toast(errText(e), "error"); }),
     });
