@@ -1,6 +1,6 @@
 {
   "name": "context-garden",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Tools for reducing redundant agent context and preserving important repository knowledge.",
   "author": {
     "name": "Oliver Weißl",

@@ -23,7 +23,7 @@ from pathlib import Path
 _NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 PROTOCOL = "2025-06-18"
-SERVER = {"name": "garden-tools", "version": "0.7.0"}
+SERVER = {"name": "garden-tools", "version": "0.8.0"}
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
 MAX_OUT = 60_000  # characters returned per call
 TIMEOUT = 60
