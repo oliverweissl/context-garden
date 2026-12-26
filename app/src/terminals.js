@@ -3,6 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { api, PROFILES_CHANGED } from "./api.js";
 import { h, toast, errText, badge, modal, agentIcon } from "./ui.js";
 import { openOrchestrate } from "./views/orchestrate.js";
+import { openActivity } from "./views/netactivity.js";
 import { makeInbox } from "./inbox.js";
 import { parseMention, makeDraft, frameForWorker, noteForManager } from "./mentions.js";
 import { CATALOG, addItem, removeItem as removeLaunchItem, findItem, joinWords, splitFlags } from "./launch-catalog.js";
@@ -1172,6 +1173,12 @@ export async function terminalArea(garden) {
   what.addEventListener("change", drawFlags);
 
   const where = folderPicker(garden);
+  // The network security layer's log, for this garden (only while the layer is on).
+  const netBtn = h("button", {
+    class: "btn", hidden: true, title: "Connections this garden's agents made, and how each was decided",
+    onclick: () => openActivity({ garden: garden.id }),
+  }, "⛨ Network");
+  api.netConfig().then((c) => { netBtn.hidden = !c.enabled; }).catch(() => {});
   const layout = h("div", { class: "seg", title: "Rearrange all terminals" }, ["grid", "columns", "rows"].map((l) =>
     h("button", { onclick: () => ws.arrange(l) }, l)));
 
@@ -1316,6 +1323,7 @@ export async function terminalArea(garden) {
         class: "btn", title: "Link agent terminals: one manages others, prompts them and reads their output",
         onclick: () => openOrchestrate(ws, garden),
       }, "⛓ Orchestrate"),
+      netBtn,
       layout),
     banner,
     empty,

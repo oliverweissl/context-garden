@@ -124,6 +124,8 @@ export const api = {
   netSetGardenLists: (garden, ids) => invoke("net_set_garden_lists", { garden, ids }),
   /** { decision: "allow" | "deny", list } or { decision: "ask" } for one host or IP in a garden. */
   netCheck: (garden, host) => invoke("net_check", { garden, host }),
+  /** Connections agent terminals made through the proxy in this app run, oldest first (live: `net-activity` events). */
+  netActivity: () => invoke("net_activity"),
   settings: () => invoke("get_settings"),
   saveSettings: (settings) => invoke("set_settings", { settings }),
 };

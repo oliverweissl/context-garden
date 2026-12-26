@@ -11,7 +11,8 @@ use std::net::IpAddr;
 pub const BUILTIN: &str = "agent-endpoints";
 
 /// Hosts the agent CLIs need to run, measured with claude 2.1.332 and
-/// codex-cli 0.150.1 (design section 6). Visible and editable in Settings.
+/// codex-cli 0.150.1 (design section 6). Visible and editable in Settings; no garden
+/// uses the list until the user selects it, so nothing is allowed by default.
 pub const AGENT_HOSTS: [&str; 10] = [
     "api.anthropic.com",
     "mcp-proxy.anthropic.com",
@@ -51,7 +52,7 @@ pub struct NetConfig {
     pub enabled: bool,
     #[serde(default)]
     pub lists: Vec<List>,
-    /// garden id -> list ids. A garden not listed uses the built-in list only.
+    /// garden id -> list ids. A garden not listed uses no list: everything is asked about.
     #[serde(default)]
     pub gardens: BTreeMap<String, Vec<String>>,
     /// Linux: the user agreed to the Landlock fallback and its hole (design 3.1).
@@ -88,7 +89,7 @@ impl NetConfig {
 
     /// The ids of the lists a garden uses.
     pub fn garden_ids(&self, garden: &str) -> Vec<String> {
-        self.gardens.get(garden).cloned().unwrap_or_else(|| vec![BUILTIN.to_string()])
+        self.gardens.get(garden).cloned().unwrap_or_default()
     }
 
     /// The lists a garden uses, in the order they are stored.
@@ -439,7 +440,10 @@ mod tests {
     fn lists_combine_per_garden_and_builtin_stays() {
         let mut c = NetConfig::default();
         assert!(!c.enabled);
-        assert_eq!(c.garden_ids("g"), vec![BUILTIN]);
+        // Nothing is allowed until the user picks lists, not even the agents' own hosts.
+        assert!(c.garden_ids("g").is_empty());
+        assert_eq!(decide(&c.garden_lists("g"), "api.anthropic.com", &[]), Decision::Ask);
+        c.set_garden("g", vec![BUILTIN.into()]).unwrap();
         assert_eq!(decide(&c.garden_lists("g"), "api.anthropic.com", &[]), Decision::Allow { list: "Agent endpoints".into() });
         let work = c.save_list(List { id: "".into(), name: " Work ".into(), kind: Kind::Allow, entries: vec!["*.github.com".into()], builtin: false }).unwrap();
         assert_eq!((work.id.as_str(), work.name.as_str()), ("work", "Work"));

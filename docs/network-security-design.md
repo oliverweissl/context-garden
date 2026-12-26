@@ -1,6 +1,6 @@
 # Network security layer: design (#81)
 
-Status: **confirmed by the owner** (2026-11-27), with the decisions in section 8. Implementation follows the PR breakdown in section 7.
+Status: **confirmed by the owner** (2026-11-27), with the decisions in section 8 (decision 1 changed on 2026-12-26) and the monitoring additions in section 9. Implementation follows the PR breakdown in section 7.
 
 ## 1. Requirements (from the owner, not reinterpreted)
 
@@ -104,18 +104,18 @@ When A is unavailable (AppImage without the profile, or a hardened kernel), agen
 - **Timeout: 60 s, then decline once.** A toast says so, with a link to the lists. Fail-closed. Most clients' own connect timeouts are longer than 60 s, so they see a refusal, not a hang. Open question: is 60 s right?
 - Declines answer with HTTP `403` (CONNECT/HTTP) or SOCKS reply `0x02` (connection not allowed by ruleset). Programs then fail with a clear error.
 
-## 6. Agent API endpoints (allowed by default)
+## 6. Agent API endpoints (a ready-made list, not used until selected)
 
 The agent CLIs (`claude`, `codex`) run **inside** the sandbox too: requirement 1 says everything agents run, and their tool calls are child processes of the CLI. Their own traffic goes through the proxy. Both honour `HTTPS_PROXY` (verified, see below).
 
-**Owner decision:** the hosts an agent needs to run are allowed **by default, without a prompt**. They live in one **built-in allow list, "Agent endpoints"**:
+**Owner decision (changed 2026-12-26, see section 8):** nothing is allowed by default, not even the hosts an agent needs to run. Those hosts live in one **built-in allow list, "Agent endpoints"**, that a garden uses only once the user selects it:
 - shown in Settings → Network like any other list, marked *built-in*
 - **editable**: entries can be removed or added, and there is a "reset to defaults" button
 - cannot be deleted, only edited
-- selected in every garden by default; a garden can deselect it
+- used by **no** garden until selected, in the garden's settings or from a prompt: a prompt for one of its hosts offers "Allow all agent endpoints in this garden", which selects it and lets the connection through
 - evaluated like any other allow list, so a user deny list still wins over it
 
-It is not a preset group to pick from: it is a single visible list that exists so the agents work out of the box.
+It is not a preset group to pick from: it is a single visible list, so that allowing the agents takes one click instead of one prompt per host.
 
 Default entries, determined with `claude` 2.1.332 and `codex-cli` 0.150.1 on Linux. Method:
 - **live**: the CLI was run through a logging CONNECT proxy (`HTTPS_PROXY`) and every host it connected to was recorded
@@ -152,7 +152,12 @@ Caveats:
 
 ## 8. Owner decisions (2026-11-27)
 
-1. **Agent API hosts are allowed by default**, through the visible, editable built-in "Agent endpoints" list (section 6). No first-use prompt for them.
+1. ~~Agent API hosts are allowed by default~~. **Changed 2026-12-26:** all traffic is explicitly allowed by the user. The built-in "Agent endpoints" list stays, but no garden uses it until the user selects it (section 6). Gardens that never chose their lists used it implicitly before; they now ask about those hosts once.
 2. **Prompt timeout 60 s**, then decline once (section 5).
 3. **Linux Landlock + seccomp fallback is allowed, but only explicitly.** The active mode is always shown, the fallback's address hole is stated, and the fallback applies only after the user has seen that and agreed. If neither mode works, agent terminals do not start while the feature is on (section 3.1).
 4. **Windows: a separate sandbox user with a one-time elevated setup** is accepted (section 3.3).
+
+## 9. Monitoring and the rules' integrity (2026-12-26)
+
+- **Activity log.** The proxy records every connection: time, garden, terminal, host and port, resolved addresses, protocol (CONNECT, plain HTTP, SOCKS5), the decision (allowed or denied by a named list, or the user's answer: accepted, declined, timed out), and, once it closes, the bytes sent and received. Plain `http://` requests also record the method and URL; for HTTPS only the host is known, since the proxy does not decrypt TLS (section 4). The last 2000 connections of the app run are kept in memory and sent to the windows as `net-activity` events. **Network activity** (Settings → Network, garden settings → Network, and ⛨ Network in a garden's terminal toolbar while the layer is on) lists them with filters (garden, blocked / allowed / asked about, text) and adds a row's host to one of its garden's allow or deny lists.
+- **Rules held by the app.** The sandbox restricts the network, not files (section 2), so an agent terminal can write `network.json`. The app therefore loads the rules once per run and changes them only through its own commands: an edit to the file behind the app's back is not used, Settings → Network says the file was changed outside the app, and the next change through the app writes the app's rules back. This does not survive a restart: a file changed while the app was closed is loaded as it is. Closing that needs the sandbox to keep agents from writing the app's files, which belongs to extending the sandbox beyond the network (the next design).

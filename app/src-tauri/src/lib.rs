@@ -1205,6 +1205,9 @@ struct NetMode {
     namespace_error: Option<String>,
     landlock_error: Option<String>,
     fallback_agreed: bool,
+    /// network.json was changed outside the app while it ran (store.rs).
+    #[serde(default)]
+    file_changed: bool,
 }
 
 #[tauri::command]
@@ -1232,21 +1235,22 @@ fn net_mode(store: State<Store>) -> Result<NetMode, String> {
             namespace_error: s.namespace.clone().err(),
             landlock_error: s.landlock.clone().err(),
             fallback_agreed: cfg.fallback_agreed,
+            file_changed: store.net_file_changed()?,
         })
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = store;
         let (mode, error) = match seatbelt_support() {
             Ok(()) => ("seatbelt", None),
             Err(e) => ("none", Some(e.clone())),
         };
-        Ok(NetMode { mode: mode.into(), error, namespace_error: None, landlock_error: None, fallback_agreed: false })
+        let file_changed = store.net_file_changed()?;
+        Ok(NetMode { mode: mode.into(), error, namespace_error: None, landlock_error: None, fallback_agreed: false, file_changed })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = store;
-        Ok(NetMode { mode: "unenforced".into(), error: None, namespace_error: None, landlock_error: None, fallback_agreed: false })
+        let file_changed = store.net_file_changed()?;
+        Ok(NetMode { mode: "unenforced".into(), error: None, namespace_error: None, landlock_error: None, fallback_agreed: false, file_changed })
     }
 }
 
@@ -1589,6 +1593,15 @@ impl netproxy::Env for AppNet {
     fn done(&self, id: u64, allowed: Option<bool>) {
         let _ = self.0.emit("net-prompt-done", serde_json::json!({ "id": id, "allowed": allowed }));
     }
+    fn activity(&self, a: &netproxy::Activity) {
+        let _ = self.0.emit("net-activity", a);
+    }
+}
+
+/// Connections agent terminals made through their proxies in this app run, oldest first.
+#[tauri::command]
+fn net_activity(net: State<netproxy::NetProxy>) -> Vec<netproxy::Activity> {
+    net.activity()
 }
 
 /// The user's answer to a `net-prompt`: `accept_once`, `accept_add`, `decline_once`
@@ -1755,6 +1768,7 @@ pub fn run() {
             net_prompt_answer,
             net_set_garden_lists,
             net_check,
+            net_activity,
             set_settings,
         ])
         .build(tauri::generate_context!())

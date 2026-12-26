@@ -277,3 +277,67 @@ ui("the header bar of a terminal makes it a default; the settings say so and lis
   await page.waitForFunction(() => !document.querySelector(".default-chip.on"));
   assert.equal(await page.$eval(".defaults-btn", (e) => e.hidden), true);
 });
+
+ui("network activity lists every connection, filters the blocked ones, updates live and allows from a row (#81)", async () => {
+  await open();
+  await page.click("#settings");
+  await clickText(".settings-tabs button", "Network");
+  await page.waitForSelector(".network .net-list");
+  assert.match(await text(".settings-body"), /nothing is allowed by default/i);
+  await clickText(".network button", "Show network activity");
+  await page.waitForSelector(".net-activity tbody tr");
+  assert.equal((await page.$$(".net-activity tbody tr")).length, 5);
+  assert.match(await text(".net-activity-pop"), /5 connections · 2 blocked · 3 asked about/);
+  assert.match(await text(".net-activity"), /GET http:\/\/example\.org\/index\.html/, "plain http shows the URL");
+  assert.match(await text(".net-activity"), /denied by Blocked/);
+  await page.select(".net-activity-pop select[aria-label=Show]", "blocked");
+  const blocked = await page.$$eval(".net-activity tbody tr", (rs) => rs.map((r) => r.innerText));
+  assert.equal(blocked.length, 2);
+  assert.ok(blocked.every((r) => /declined|denied/.test(r)), blocked.join(" | "));
+  // A new connection shows up without reopening.
+  await page.evaluate(() => window.cgMockEmit("net-activity", {
+    id: 9, at: Math.floor(Date.now() / 1000), garden: "payments-platform", key: "a", terminal: "Claude Code", host: "live.example",
+    port: 443, ips: [], via: "connect", url: null, decision: "timed out", list: null, error: null, sent: 0, received: 0, ended: 1,
+  }));
+  await page.waitForFunction(() => /live\.example/.test(document.querySelector(".net-activity").innerText));
+  // Allow a blocked host from its row: it goes to a new allow list of its garden.
+  const rows = await page.$$(".net-activity tbody tr");
+  for (const r of rows) {
+    if ((await r.evaluate((e) => e.innerText)).includes("paste.example")) { await (await r.$("button")).click(); break; }
+  }
+  await page.waitForFunction(() => /paste\.example added to Allowed in this garden/.test(document.body.innerText));
+  const cfg = await page.evaluate(async () => (await import("/src/api.js")).api.netConfig());
+  const allowed = cfg.lists.find((l) => l.name === "Allowed in this garden");
+  assert.deepEqual(allowed.entries, ["paste.example"]);
+  assert.ok(cfg.gardens["payments-platform"].includes(allowed.id));
+});
+
+ui("with the layer on, the garden toolbar opens that garden's network activity (#81)", async () => {
+  await open("#/garden/payments-platform");
+  await page.waitForSelector(".toolbar");
+  assert.equal(await page.$eval(".toolbar", (t) => [...t.querySelectorAll("button")].find((b) => b.textContent.includes("Network")).hidden), true, "off: no button");
+  // Same page (the mock keeps its state per page): switch it on, leave and come back.
+  await page.evaluate(async () => (await import("/src/api.js")).api.netSetEnabled(true));
+  await page.click(".brand");
+  await wait(300);
+  await page.evaluate(() => { location.hash = "#/garden/payments-platform"; });
+  await page.waitForSelector(".toolbar");
+  await wait(200);
+  await clickText(".toolbar button", "⛨ Network");
+  await page.waitForSelector(".net-activity tbody tr");
+  assert.equal(await page.$eval(".net-activity-pop select[aria-label=Garden]", (s) => s.value), "payments-platform");
+});
+
+ui("a prompt for one of the agents' own hosts offers the built-in list for the garden (#81)", async () => {
+  await open("#/garden/payments-platform");
+  await page.waitForSelector(".resume-bar");
+  await clickText(".resume-bar button", "Resume all");
+  await page.waitForSelector(".pane");
+  await page.evaluate(() => window.cgMockEmit("net-prompt", { id: 7, key: "a", garden: "payments-platform", terminal: "Claude Code", host: "api.anthropic.com", port: 443, ips: [], timeout_secs: 60 }));
+  await page.waitForSelector(".net-prompt .net-builtin");
+  assert.match(await text(".net-builtin"), /hosts the agents need to run/);
+  await clickText(".net-builtin button", "Allow all agent endpoints in this garden");
+  await page.waitForFunction(() => !document.querySelector(".net-prompt"));
+  const cfg = await page.evaluate(async () => (await import("/src/api.js")).api.netConfig());
+  assert.ok(cfg.gardens["payments-platform"].includes("agent-endpoints"));
+});

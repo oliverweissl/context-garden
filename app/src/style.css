@@ -448,3 +448,12 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .net-prompt .row input[type=text] { flex: 1; }
 .net-prompt .net-choices { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 6px; }
 .net-prompt .net-choices select { flex: 1; }
+.net-activity-pop .row { margin-bottom: 8px; }
+.net-activity { max-height: 60vh; }
+.net-activity td { vertical-align: top; font-size: 12px; }
+.net-activity tr.bad td:first-child { box-shadow: inset 2px 0 0 var(--amber); }
+.net-activity .net-act { text-align: right; white-space: nowrap; }
+.net-activity .chip.ok { color: var(--accent); }
+.net-activity .chip.warn { color: var(--amber); }
+.net-prompt .net-builtin { margin: 8px 0; padding: 10px 12px; }
+.net-prompt .net-builtin p { margin: 0 0 6px; }
