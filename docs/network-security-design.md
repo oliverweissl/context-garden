@@ -1,6 +1,6 @@
 # Network security layer: design (#81)
 
-Status: **confirmed by the owner** (2026-11-27), with the decisions in section 8 (decision 1 changed on 2026-12-26) and the monitoring additions in section 9. Implementation follows the PR breakdown in section 7.
+Status: **confirmed by the owner** (2026-11-27), with the decisions in section 8 (decision 1 changed on 2026-12-26) and the monitoring additions in section 9. Implementation follows the PR breakdown in section 7: steps 1-5 and 7 are done; Windows enforcement (step 6) is open, so on Windows the sandbox is proxy-only and the settings say so.
 
 ## 1. Requirements (from the owner, not reinterpreted)
 

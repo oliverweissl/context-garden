@@ -127,6 +127,44 @@ handy for UI work; it is never part of a build.
   changes or commits on no other branch, remote or tag; those stay and are named. Opening a
   garden prunes stale worktrees and removes clean ones no saved terminal uses. Resuming
   reopens the same worktree. Group folders and non-git folders run in place.
+- **Agent sandbox.** Off unless you turn it on for a garden: in its settings (Network) or with
+  the checkbox when planting it. A sandboxed garden's agent terminals run in an OS sandbox; plain
+  shells and account sign-in terminals are never sandboxed. Design and test results:
+  [`docs/network-security-design.md`](../docs/network-security-design.md) (network) and
+  [`docs/sandbox-design.md`](../docs/sandbox-design.md) (files).
+  - **Network: nothing is allowed until you allow it.** The only way out is a proxy in the app,
+    which applies the garden's lists: named allow and deny lists of hostnames (`api.github.com`),
+    domains with their subdomains (`*.github.com`) and IP ranges (`10.0.0.0/8`), edited in
+    Settings → Network; each garden picks the lists it combines. Deny wins over allow. The built-in
+    *Agent endpoints* list holds the hosts Claude Code and Codex need; a garden uses it only once
+    you select it (the first prompt offers to).
+  - **Anything else asks.** A connection no list covers waits for your answer: accept or decline,
+    once or by adding it to a list. Without an answer it is declined after 60 s.
+  - **Activity.** Every connection of this app run is listed with its terminal, host, decision and
+    bytes (Settings → Network, or **⛨ Network** in a sandboxed garden's toolbar), with one-click
+    allow or deny.
+  - **Files.** Agents can change only the garden's folders, their own login, temp and tool caches;
+    the rest is read only. The app's own files, other logins, SSH and GPG keys, cloud and `gh`
+    credentials, browser profiles and the session's sockets (D-Bus, systemd, Wayland, X11) are
+    hidden, and each repo's git hooks and git config are read only. Each garden can add writable or
+    hidden paths, or show a hidden one (for example `~/.ssh`, so agents can `git push`).
+  - **Rules held by the app.** It reads its rules once; an edit of `network.json` behind its back is
+    ignored and flagged in Settings → Network, and sandboxed agents cannot see the file at all.
+  - **When changes apply.** List edits apply to new connections right away. Switching a garden's
+    sandbox, or its file rules, applies to agent terminals started or resumed afterwards; running
+    ones get a yellow dot.
+  - **Enforcement by OS.** Settings → Network shows what is active on your machine:
+
+    | OS | How | Limits |
+    |---|---|---|
+    | Linux | Network, user and mount namespaces. The `.deb` / `.rpm` install the AppArmor profile Ubuntu 23.10+ needs for it (Linux 5.12+) | None known |
+    | Linux, no namespace possible (e.g. the `.AppImage` on Ubuntu) | Landlock + seccomp, only after you agree to its limits (kernel 6.7+) | TCP to *any* host on the proxy's or control port's number is not blocked; only writes are restricted (hidden paths stay readable, git hooks writable, the session's sockets reachable) |
+    | macOS | Seatbelt (`sandbox-exec`) | Programs that start their own sandbox fail, as Codex does for its commands by default; launchd stays reachable |
+    | Windows | **Not enforced yet**: proxy settings only | A program that ignores `HTTPS_PROXY` and friends is not stopped; files are not restricted |
+
+    On Linux and macOS, agent terminals of a sandboxed garden do not start if no sandbox works.
+  - **What it does not see.** HTTPS is not decrypted: rules match the host a program asks the proxy
+    for, not URLs or what is sent. Any host you allow can receive what the agent reads.
 - **Accounts.** Several subscriptions per agent: each account is its own config folder
   (`CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex) with a name, icon and
   color shown on its terminals. Log in once inside a terminal of that account; the CLI

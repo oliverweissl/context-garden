@@ -74,7 +74,7 @@ export const api = {
   on: listen,
 
   /** Start a terminal; onOutput gets Uint8Array chunks, onExit the exit code. */
-  /** Resolves to { id, worktree }: worktree is the agent worktree it runs in, or null. */
+  /** Resolves to { id, worktree, net }: the agent worktree it runs in, or null; whether an agent started in its garden's sandbox (null: a shell). */
   spawn: ({ garden, key, title, cwd, worktree, agent, profile, session, resume, flags, env, cols, rows }, onOutput, onExit) =>
     pty("terminal_spawn", {
       garden, key: key || null, title: title || null, cwd, worktree: worktree || null, agent: agent || null, profile: profile || null, session: session || null, resume: !!resume,
