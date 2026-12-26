@@ -6,6 +6,9 @@
 #[path = "../src/seatbelt.rs"]
 #[allow(dead_code)]
 mod seatbelt;
+#[path = "../src/fileview.rs"]
+#[allow(dead_code)]
+mod fileview;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -80,7 +83,7 @@ t("unix", lambda: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
 "#;
 
 fn sandboxed(ports: &[u16], program: &[&str]) -> std::process::Output {
-    let wrap = seatbelt::wrap(ports);
+    let wrap = seatbelt::wrap(ports, None);
     Command::new(&wrap[0]).args(&wrap[1..]).args(program).output().unwrap()
 }
 
@@ -131,4 +134,38 @@ fn a_nested_sandbox_cannot_start() {
     let out = sandboxed(&[], &[seatbelt::SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("Operation not permitted"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn the_file_view_limits_writes_and_hides_paths() {
+    let t = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("cg-seatbelt-files-{}", std::process::id()));
+    for d in ["garden", "secret", "app/acct", "notes"] {
+        std::fs::create_dir_all(t.join(d)).unwrap();
+    }
+    std::fs::write(t.join("secret/key"), "k").unwrap();
+    std::fs::write(t.join("app/rules.json"), "r").unwrap();
+    std::fs::write(t.join("notes/n"), "n").unwrap();
+    let view = fileview::View { writable: vec![t.join("garden"), t.join("app/acct")], hidden: vec![t.join("secret"), t.join("app")] };
+    let wrap = seatbelt::wrap(&[], Some(&view));
+    let script = r#"
+t() { if eval "$2" >/dev/null 2>&1; then echo "$1 ok"; else echo "$1 fail"; fi; }
+t garden_write 'echo x > garden/new'
+t account_write 'echo x > app/acct/new'
+t notes_read 'cat notes/n'
+t notes_write 'echo x > notes/new'
+t secret_read 'cat secret/key'
+t app_read 'cat app/rules.json'
+t devnull 'echo x > /dev/null'
+t open 'open -a Terminal /bin/ls'
+"#;
+    let out = Command::new(&wrap[0]).args(&wrap[1..]).args(["/bin/sh", "-c", script]).current_dir(&t).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for name in ["garden_write", "account_write", "notes_read", "devnull"] {
+        assert_eq!(result(&text, name), "ok", "{name}: {text}");
+    }
+    for name in ["notes_write", "secret_read", "app_read", "open"] {
+        assert_eq!(result(&text, name), "fail", "{name}: {text}");
+    }
+    let _ = std::fs::remove_dir_all(&t);
 }

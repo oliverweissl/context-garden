@@ -64,11 +64,28 @@ pub struct NetConfig {
     /// Cleared when namespace mode works again, so a later fallback asks anew.
     #[serde(default)]
     pub fallback_agreed: bool,
+    /// garden id -> its additions to the sandbox's file view (fileview.rs defaults).
+    #[serde(default)]
+    pub files: BTreeMap<String, FileRules>,
+}
+
+/// A garden's additions to the file view, as typed (one path per line, ~ allowed).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct FileRules {
+    /// Also writable.
+    #[serde(default)]
+    pub writable: Vec<String>,
+    /// Also hidden.
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    /// Hidden by default but shown to this garden's agents (read only).
+    #[serde(default)]
+    pub visible: Vec<String>,
 }
 
 impl Default for NetConfig {
     fn default() -> Self {
-        let mut c = NetConfig { enabled: false, sandboxed: vec![], lists: vec![], gardens: BTreeMap::new(), fallback_agreed: false };
+        let mut c = NetConfig { enabled: false, sandboxed: vec![], lists: vec![], gardens: BTreeMap::new(), fallback_agreed: false, files: BTreeMap::new() };
         c.ensure_builtin();
         c
     }

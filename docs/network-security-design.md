@@ -159,6 +159,8 @@ Caveats:
 
 ## 9. Monitoring, the rules' integrity and the per-garden switch (2026-12-26)
 
+Files and processes are covered by the same switch since [sandbox-design.md](sandbox-design.md) (option A, section 8).
+
 - **Per-garden switch.** The sandbox is switched on per garden, never app-wide: a checkbox in the garden's settings (Network) and on the plant page, off unless the user turns it on. It is stored in `network.json` (`sandboxed`: garden ids), so it is held by the app like the lists (next point). A file from before this change with the app-wide switch on is migrated once: every garden that exists gets its sandbox on, so none loses it. Settings → Network lists the sandboxed gardens; the enforcement mode and the lists stay app-wide.
 
 - **Activity log.** The proxy records every connection: time, garden, terminal, host and port, resolved addresses, protocol (CONNECT, plain HTTP, SOCKS5), the decision (allowed or denied by a named list, or the user's answer: accepted, declined, timed out), and, once it closes, the bytes sent and received. Plain `http://` requests also record the method and URL; for HTTPS only the host is known, since the proxy does not decrypt TLS (section 4). The last 2000 connections of the app run are kept in memory and sent to the windows as `net-activity` events. **Network activity** (Settings → Network, garden settings → Network, and ⛨ Network in a garden's terminal toolbar while the layer is on) lists them with filters (garden, blocked / allowed / asked about, text) and adds a row's host to one of its garden's allow or deny lists.

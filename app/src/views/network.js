@@ -11,8 +11,12 @@ const KIND = { allow: "Allow list", deny: "Deny list" };
 /** What the per-garden switch does (garden settings and the plant page). */
 export const SANDBOX_HELP = "Agent terminals of this garden run in an OS sandbox whose only way out is the app's proxy: "
   + "every connection is checked against the garden's lists below, and anything they do not cover is asked about. "
-  + "Nothing is allowed until you allow it. Applies to agent terminals started or resumed after the change; plain "
-  + "terminals are never sandboxed.";
+  + "Nothing is allowed until you allow it. They can change only the garden's folders, their own login, temp and tool "
+  + "caches; the rest is read only, and credentials, other logins and the app's own files are hidden. Applies to agent "
+  + "terminals started or resumed after the change; plain terminals are never sandboxed.";
+const FILES_HELP = "One full path per line (~/ for your home folder). The garden's folders, the agent's own login, "
+  + "temp and the tool caches are always writable; everything else is read only. On Linux without namespace mode "
+  + "(the Landlock fallback) and on Windows hidden paths stay readable.";
 const HELP = "One entry per line: a hostname (api.github.com), a domain with all its subdomains "
   + "(*.github.com) or an IP range in CIDR form (10.0.0.0/8, 2001:db8::/32). No URLs, paths or ports. "
   + "Deny lists win over allow lists.";
@@ -128,6 +132,32 @@ export async function networkPanel() {
 export async function gardenNetworkPanel(garden) {
   const root = h("div", { class: "network" });
   let cfg = await api.netConfig();
+  const defaults = await api.netFileDefaults().catch(() => [[], []]);
+
+  /** The garden's additions to what its agents may write and see. */
+  function filesBox() {
+    const rules = cfg.files?.[garden.id] ?? { writable: [], hidden: [], visible: [] };
+    const area = (name, label, value) => {
+      const t = h("textarea", { name, rows: 3, spellcheck: false, placeholder: "~/path or /full/path" });
+      t.value = value.join("\n");
+      return [t, h("label", { class: "net-files-field" }, h("span", { class: "small" }, label), t)];
+    };
+    const [w, wl] = area("files-writable", "Also writable", rules.writable);
+    const [hd, hl] = area("files-hidden", "Also hidden", rules.hidden);
+    const [v, vl] = area("files-visible", "Hidden by default, but readable here", rules.visible);
+    const lines = (t) => t.value.split("\n").map((s) => s.trim()).filter(Boolean);
+    const save = () => api.netSetGardenFiles(garden.id, { writable: lines(w), hidden: lines(hd), visible: lines(v) })
+      .then((c) => { cfg = c; toast("Saved: applies to agent terminals started or resumed from now on"); })
+      .catch((e) => toast(errText(e), "error"));
+    return h("div", { class: "net-files" },
+      h("h4", {}, "Files"),
+      h("p", { class: "muted small" }, FILES_HELP),
+      wl, hl, vl,
+      h("div", { class: "row" }, h("button", { class: "btn", onclick: save }, "Save file rules")),
+      h("details", { class: "small" }, h("summary", {}, "Built-in rules"),
+        h("p", { class: "faint" }, "Writable: ", defaults[0].join(", ")),
+        h("p", { class: "faint" }, "Hidden: the app's data folder, other accounts' logins, ", defaults[1].join(", "))));
+  }
   const chosen = () => cfg.gardens[garden.id] ?? [];
 
   function draw() {
@@ -168,12 +198,14 @@ export async function gardenNetworkPanel(garden) {
     root.replaceChildren(
       h("label", { class: "check net-switch" }, sandbox, `Sandbox ${garden.name}'s agents`),
       h("p", { class: "faint small" }, SANDBOX_HELP),
+      h("h4", {}, "Network"),
       h("p", { class: "muted small" }, `Lists combined for ${garden.name}. Deny wins, then allow; anything else is asked about, `
         + "so with no list selected every connection is asked about. "
         + "Edit the lists in the app settings (Network tab)."),
       ...(cfg.lists.length ? boxes : [h("p", { class: "faint small" }, "No lists yet.")]),
       h("div", { class: "row" }, host, h("button", { class: "btn", onclick: check }, "Check"), out),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: () => openActivity({ garden: garden.id }) }, "Show this garden's network activity")),
+      filesBox(),
       h("p", { class: "faint small" }, "How the sandbox is enforced on this machine, and every list: app settings → Network."));
   }
   draw();

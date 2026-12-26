@@ -159,6 +159,13 @@ const handlers = {
   // Network rules (#81): just enough to click through the Network tabs in a browser.
   net_config: () => mockNet,
   net_set_garden_sandbox: ({ garden, on }) => ((mockNet = { ...mockNet, sandboxed: [...mockNet.sandboxed.filter((g) => g !== garden), ...(on ? [garden] : [])] }), mockNet),
+  net_set_garden_files: ({ garden, rules }) => {
+    const bad = [...rules.writable, ...rules.hidden, ...rules.visible].find((p) => !p.startsWith("/") && !p.startsWith("~/"));
+    if (bad) return Promise.reject(`${bad}: give a full path (or one starting with ~/)`);
+    mockNet = { ...mockNet, files: { ...mockNet.files, [garden]: rules } };
+    return mockNet;
+  },
+  net_file_defaults: () => [["~/.cache", "~/.npm", "/tmp"], ["~/.ssh", "~/.aws", "$XDG_RUNTIME_DIR"]],
   net_mode: () => ({ mode: "landlock", namespace_error: "user namespace: Operation not permitted", landlock_error: null, fallback_agreed: !!mockNet.fallback_agreed, file_changed: false }),
   net_activity: () => mockActivity,
   net_add_entry: ({ id, entry }) => {
@@ -207,7 +214,7 @@ const mockActivity = [
   act(4, "evil.example", "denied", "Blocked"),
   act(5, "example.org", "accepted", null, { port: 80, via: "http", url: "GET http://example.org/index.html" }),
 ];
-let mockNet = { sandboxed: [], gardens: {}, lists: [{ id: "agent-endpoints", name: "Agent endpoints", kind: "allow", builtin: true, entries: ["api.anthropic.com", "chatgpt.com"] }] };
+let mockNet = { sandboxed: [], gardens: {}, files: {}, lists: [{ id: "agent-endpoints", name: "Agent endpoints", kind: "allow", builtin: true, entries: ["api.anthropic.com", "chatgpt.com"] }] };
 
 export function mockInvoke(cmd, args) {
   const fn = handlers[cmd];

@@ -363,6 +363,28 @@ ui("the sandbox is switched on per garden in its settings, and only for that gar
   assert.match(await text(".network .net-on"), /Sandboxed: payments-platform/);
 });
 
+ui("a garden's file rules are saved from its settings, and bad paths are refused (#81 files)", async () => {
+  await open("#/garden/payments-platform");
+  await page.waitForSelector(".toolbar");
+  await page.click("#settings");
+  await clickText(".settings-tabs button", "Network");
+  await page.waitForSelector(".network .net-files");
+  const body = await text(".settings-body");
+  assert.match(body, /credentials, other logins and the app's own files are hidden/);
+  assert.match(body, /Also writable/i);
+  await page.click(".net-files summary");
+  assert.match(await text(".net-files details"), /~\/\.ssh/);
+  await page.type("textarea[name=files-writable]", "relative/path");
+  await clickText(".net-files button", "Save file rules");
+  await page.waitForFunction(() => /give a full path/.test(document.body.innerText));
+  await page.$eval("textarea[name=files-writable]", (t) => { t.value = "~/notes"; });
+  await page.type("textarea[name=files-visible]", "~/.ssh");
+  await clickText(".net-files button", "Save file rules");
+  await page.waitForFunction(() => /Saved: applies/.test(document.body.innerText));
+  const cfg = await page.evaluate(async () => (await import("/src/api.js")).api.netConfig());
+  assert.deepEqual(cfg.files["payments-platform"], { writable: ["~/notes"], hidden: [], visible: ["~/.ssh"] });
+});
+
 ui("planting a garden can turn its sandbox on (#81)", async () => {
   await open("#/new");
   assert.match(await text("#app"), /Sandbox this garden's agents/);

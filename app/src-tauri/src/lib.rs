@@ -2,6 +2,7 @@
 
 mod accounts;
 mod control;
+pub mod fileview;
 mod netproxy;
 mod netrules;
 mod plugins;
@@ -21,7 +22,7 @@ mod worktrees;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
@@ -993,13 +994,16 @@ fn terminal_spawn(
         // The proxy, and the control endpoint for the garden-control tools.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let ports: Vec<u16> = std::iter::once(port).chain(control.addr().and_then(|a| a.rsplit(':').next()?.parse::<u16>().ok())).collect();
+        // What the agent may write and see (docs/sandbox-design.md, option A).
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let view = file_view(&store, &g, &cwd, who.as_ref().map(|w| w.0.as_str()), account_dir.as_deref())?;
         #[cfg(target_os = "linux")]
         if let Some(mode) = sandbox_mode {
-            sandbox = sandbox::wrap(mode, &ports)?;
+            sandbox = sandbox::wrap(mode, &ports, Some(&view))?;
         }
         #[cfg(target_os = "macos")]
         {
-            sandbox = seatbelt::wrap(&ports);
+            sandbox = seatbelt::wrap(&ports, Some(&view));
         }
     }
     if let (Some(k), Some((agent, account))) = (&control_key, &who) {
@@ -1261,6 +1265,66 @@ fn net_agree_fallback(store: State<Store>, agree: bool) -> Result<netrules::NetC
         c.fallback_agreed = agree;
         Ok(c.clone())
     })
+}
+
+/// The file view of a sandboxed agent terminal of `g` (agent `agent`, account dir
+/// `account`, None: the default login).
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn file_view(store: &Store, g: &Garden, cwd: &str, agent: Option<&str>, account: Option<&str>) -> Result<fileview::View, String> {
+    let home = home_dir();
+    let rules = store.net()?.files.get(&g.id).cloned().unwrap_or_default();
+    let mut folders: Vec<PathBuf> = spawn_folders(g).into_iter().map(PathBuf::from).collect();
+    folders.push(PathBuf::from(cwd));
+    let mut agent_paths = vec![];
+    if let Some(a) = agent {
+        agent_paths.push(accounts::config_dir(a, account));
+        if a == "claude" && account.is_none() && std::env::var_os("CLAUDE_CONFIG_DIR").is_none() {
+            agent_paths.push(home.join(".claude.json"));
+        }
+    }
+    // Every other login: the app's accounts, and the default ones.
+    let mut others: Vec<PathBuf> = store.profiles()?.iter().map(|p| expand_tilde(&p.dir)).collect();
+    others.extend([accounts::config_dir("claude", None), accounts::config_dir("codex", None), home.join(".claude.json")]);
+    others.retain(|p| !agent_paths.contains(p));
+    Ok(fileview::View::build(&fileview::Inputs {
+        app_dir: store.dir.clone(),
+        folders,
+        agent: agent_paths,
+        other_agents: others,
+        temp: std::env::temp_dir(),
+        runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        extra_writable: fileview::parse_paths(&rules.writable, &home)?,
+        extra_hidden: fileview::parse_paths(&rules.hidden, &home)?,
+        visible: fileview::parse_paths(&rules.visible, &home)?,
+        home,
+    }))
+}
+
+/// A garden's additions to the sandbox's file view; each line is checked. Applies to
+/// agent terminals started or resumed afterwards.
+#[tauri::command]
+fn net_set_garden_files(store: State<Store>, garden: String, rules: netrules::FileRules) -> Result<netrules::NetConfig, String> {
+    store.garden(&garden)?;
+    let home = home_dir();
+    let clean = |l: Vec<String>| -> Result<Vec<String>, String> {
+        fileview::parse_paths(&l, &home)?;
+        Ok(l.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+    };
+    let rules = netrules::FileRules { writable: clean(rules.writable)?, hidden: clean(rules.hidden)?, visible: clean(rules.visible)? };
+    store.update_net(|c| {
+        if rules == netrules::FileRules::default() {
+            c.files.remove(&garden);
+        } else {
+            c.files.insert(garden.clone(), rules.clone());
+        }
+        Ok(c.clone())
+    })
+}
+
+/// The built-in file view lists, for Settings: (writable, hidden).
+#[tauri::command]
+fn net_file_defaults() -> (Vec<String>, Vec<String>) {
+    fileview::defaults()
 }
 
 /// Turn the sandbox on or off for one garden (off unless the user turns it on).
@@ -1761,6 +1825,8 @@ pub fn run() {
             get_settings,
             net_config,
             net_set_garden_sandbox,
+            net_set_garden_files,
+            net_file_defaults,
             net_mode,
             net_agree_fallback,
             net_save_list,

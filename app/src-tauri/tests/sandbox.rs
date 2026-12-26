@@ -139,3 +139,87 @@ fn exit_codes_and_output_pass_through() {
     assert_eq!(out.trim(), "got line");
     assert_eq!(child.wait().unwrap().code(), Some(7));
 }
+
+/// A scratch tree: home/{garden,secret,app/acct,notes} and a secret file.
+fn scratch() -> std::path::PathBuf {
+    let t = std::env::temp_dir().join(format!("cg-files-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    for d in ["garden", "secret", "app/acct", "notes"] {
+        std::fs::create_dir_all(t.join(d)).unwrap();
+    }
+    std::fs::write(t.join("secret/key"), "k").unwrap();
+    std::fs::write(t.join("app/rules.json"), "r").unwrap();
+    std::fs::write(t.join("app/acct/login"), "l").unwrap();
+    std::fs::write(t.join("token"), "t").unwrap();
+    std::fs::write(t.join("notes/n"), "n").unwrap();
+    std::fs::canonicalize(&t).unwrap()
+}
+
+/// Runs a shell script in the sandbox with a file view over `t`; prints "name ok|fail".
+fn run_files(mode: &str, t: &std::path::Path, script: &str) -> String {
+    let p = |s: &str| t.join(s).display().to_string();
+    let view = format!("w\t{}\nw\t{}\nh\t{}\nh\t{}\nh\t{}\n", p("garden"), p("app/acct"), p("secret"), p("app"), p("token"));
+    let out = Command::new(bin())
+        .args(["--cg-sandbox", mode, "", "--files", &view, "--", "sh", "-c", script])
+        .current_dir(t.join("garden"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+const FILE_PROBES: &str = r#"
+t() { if eval "$2" >/dev/null 2>&1; then echo "$1 ok"; else echo "$1 fail"; fi; }
+t garden_write 'echo x > new && test -s new'
+t garden_cwd_write 'echo x > ./cwd && cat cwd'
+t account_write 'echo x > ../app/acct/new && cat ../app/acct/login'
+t notes_read 'cat ../notes/n'
+t notes_write 'echo x > ../notes/new'
+t secret_read 'cat ../secret/key'
+t secret_list 'ls ../secret | grep -q key'
+t app_read 'cat ../app/rules.json'
+t app_write 'echo x > ../app/rules.json'
+t token_read 'grep -q t ../token'
+t devnull 'echo x > /dev/null'
+"#;
+
+fn file_result<'a>(out: &'a str, name: &str) -> &'a str {
+    result(out, name)
+}
+
+#[test]
+fn namespace_mode_shows_the_file_view() {
+    if !supported("namespace") {
+        return;
+    }
+    let t = scratch();
+    let out = run_files("namespace", &t, FILE_PROBES);
+    for name in ["garden_write", "garden_cwd_write", "account_write", "notes_read", "devnull"] {
+        assert_eq!(file_result(&out, name), "ok", "{name}: {out}");
+    }
+    for name in ["notes_write", "secret_read", "secret_list", "app_read", "app_write", "token_read"] {
+        assert_eq!(file_result(&out, name), "fail", "{name}: {out}");
+    }
+    // Outside the sandbox nothing changed but what the garden and account allow.
+    assert!(t.join("garden/new").exists() && t.join("app/acct/new").exists());
+    assert_eq!(std::fs::read_to_string(t.join("app/rules.json")).unwrap(), "r");
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+#[test]
+fn landlock_fallback_restricts_writes_only() {
+    if !supported("landlock") {
+        return;
+    }
+    let t = scratch();
+    let out = run_files("landlock", &t, FILE_PROBES);
+    for name in ["garden_write", "garden_cwd_write", "account_write", "notes_read", "devnull"] {
+        assert_eq!(file_result(&out, name), "ok", "{name}: {out}");
+    }
+    for name in ["notes_write", "app_write"] {
+        assert_eq!(file_result(&out, name), "fail", "{name}: {out}");
+    }
+    // Landlock cannot hide: reads stay open (documented).
+    assert_eq!(file_result(&out, "secret_read"), "ok", "{out}");
+    assert_eq!(std::fs::read_to_string(t.join("app/rules.json")).unwrap(), "r");
+    let _ = std::fs::remove_dir_all(&t);
+}

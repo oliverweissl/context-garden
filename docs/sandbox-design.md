@@ -1,6 +1,6 @@
 # Agent sandbox beyond the network: design (proposal)
 
-Status: **proposal, not confirmed.** Follows the network security layer (#81, [network-security-design.md](network-security-design.md)), which this extends from the network to files and processes. Nothing here is implemented yet; section 7 lists the decisions the owner is asked to make.
+Status: **option A implemented for Linux and macOS** (2026-12-26; section 8 says what was built and which defaults were chosen). Windows follows with its sandbox user (network design 3.3). Option B stays a possible later step. Follows the network security layer (#81, [network-security-design.md](network-security-design.md)), which this extends from the network to files and processes.
 
 ## 1. Goal
 
@@ -19,6 +19,7 @@ Today the sandbox gives agents the same view of the filesystem as the user (netw
 |---|---|---|
 | **Rules file** | Write `network.json` (an allow list with `0.0.0.0/0`, or the switch off). | #111: the running app ignores it and says so; after a restart the edited file is loaded. |
 | **Escape through the user's programs** | Write `~/.bashrc`, `~/.profile`, `~/.config/autostart`, a repo's `.git/hooks` or `core.hooksPath`, `~/.ssh/config` (`ProxyCommand`), an npm `postinstall`… The user's own shell, git or IDE runs it later, outside the sandbox, with full network. | Open. |
+| **Programs outside the sandbox, started over a socket** | The session's D-Bus and systemd sockets (`$XDG_RUNTIME_DIR/bus`, `…/systemd/private`) are Unix sockets reachable from any network namespace: `systemd-run --user` starts a unit outside the sandbox, with full network. Likewise X11 (`/tmp/.X11-unix`, typing into the user's terminal), and on macOS `open` and Apple events. | Open until option A (found while building it). |
 | **Exfiltration through allowed hosts** | Read `~/.ssh/id_*`, `~/.aws/credentials`, `~/.config/gh/hosts.yml`, tokens of other accounts, then send them to any allowed host (the model API itself is one). | Open: reading is not restricted. |
 
 The first two make the network rules bypassable; the third makes them leak. All three are about files, not the network.
@@ -87,10 +88,41 @@ Rejected as the boundary: shares the kernel like A, adds a daemon dependency, an
 6. Hooks: `core.hooksPath` for agent worktrees, and the changed-hooks/startup-files notice.
 7. Windows: with the sandbox user (network design PR 6).
 
-## 7. Decisions for the owner
+## 7. Decisions for the owner (as asked)
 
 1. **A first, B later as opt-in?** (recommended) Or go straight to B.
 2. **Rest of the home folder:** read only (tools that read config in odd places keep working) or hidden (stricter, more breakage)?
 3. **Tool caches:** shared with the user's own (fast) or private per garden (no cache poisoning, more downloads)?
 4. **Default no-access list:** the paths in section 3.A, plus anything to add?
 5. **Should the sandbox (files and network) become one switch** ("Sandbox agents") instead of the network layer's switch, with the network part always on inside it?
+
+## 8. What was built (2026-12-26)
+
+The owner asked for the sandbox to be switched on explicitly per garden (in its settings or when planting it) and to be final before merging. Section 7 was settled with the recommended answers; each default can be changed per garden:
+
+1. **A now**; B not started.
+2. **Rest of the home folder: read only.**
+3. **Tool caches: shared** (`~/.cache`, `~/.npm`, `~/.cargo/registry`, …; the list is in `fileview.rs` and shown in the garden's settings).
+4. **Hidden by default:** the paths in 3.A, plus the session's runtime sockets (`$XDG_RUNTIME_DIR`: D-Bus, systemd, Wayland, the SSH and GPG agents) and `/tmp/.X11-unix` (section 2).
+5. **One switch:** the per-garden "Sandbox ‹garden›'s agents" covers network and files.
+
+**The file view** (`app/src-tauri/src/fileview.rs`), computed when a sandboxed agent terminal starts:
+
+- writable: the garden's folders (worktrees included), the terminal's own agent config (an account's dir, or `~/.claude` and `~/.claude.json` / `~/.codex` for the default login), temp, tool caches, and the garden's "Also writable" paths;
+- hidden: the app's data dir (an account dir inside it stays reachable), every other login, credentials and browser profiles, runtime sockets, and the garden's "Also hidden" paths, minus the ones it marks "readable here";
+- everything else read only. A path in both lists is writable.
+
+**Per OS:**
+
+| | Writes | Hidden paths | Escapes over sockets |
+|---|---|---|---|
+| Linux, namespace mode | Mount namespace: the whole tree read only (`mount_setattr`, recursive), writable paths mounted read-write on top (copies taken with `open_tree` before), so Linux ≥ 5.12. | Empty read-only tmpfs over folders, `/dev/null` over files. | Runtime dir and X11 hidden. |
+| Linux, Landlock fallback | Landlock write rights only beneath the writable paths, `/dev` and `/proc`. | **Not hidden**: Landlock only grants, so reads stay open (said in the garden's settings). | **Open**: Landlock does not cover connecting to a Unix socket by path. The fallback already needs the user's agreement for its network hole. |
+| macOS | `(deny file-write* (subpath "/"))`, then the writable paths and `/dev`. | `(deny file-read* file-write* …)`, deeper rules later (the last match wins). | `(deny lsopen)`, `(deny appleevent-send)`. launchd (`launchctl`) is still reachable over Mach: a remaining gap. |
+| Windows | Not sandboxed yet (network design 3.3). | | |
+
+**Consequences for the user:** an agent cannot use the user's SSH agent, keys or `gh` login, so `git push` from a sandboxed agent fails unless the garden shows those paths ("readable here"). Changing global git config, dotfiles or anything outside the garden fails. The app's own files are invisible, so its rules can't be changed from inside, not even across a restart.
+
+**Tests:** `tests/sandbox.rs` runs the helper with a file view on Linux: namespace mode on CI (Ubuntu 22.04 allows user namespaces; Ubuntu ≥ 23.10 needs the app's AppArmor profile), the Landlock fallback wherever Linux ≥ 6.7. `tests/seatbelt.rs` does the same on the macOS runner. A real `claude -p` under the Landlock rules started with no refused write outside `/proc`.
+
+**Still open:** git hooks planted in a garden repo for the user's own git (6.6), a file activity view (section 5), Windows.
