@@ -109,9 +109,10 @@ export const api = {
   setLinks: (id, links) => invoke("set_links", { id, links }),
   /** Answer a `control-request` event (a manager's prompt or screen read of a terminal here). */
   controlReply: (id, ok, text) => invoke("control_reply", { id, ok, text }),
-  /** Network rules (#81): { enabled, lists: [{ id, name, kind, entries, builtin }], gardens: { id: [listId] } }. */
+  /** Network rules (#81): { sandboxed: [gardenId], lists: [{ id, name, kind, entries, builtin }], gardens: { id: [listId] } }. */
   netConfig: () => invoke("net_config"),
-  netSetEnabled: (enabled) => invoke("net_set_enabled", { enabled }),
+  /** Turn the sandbox on or off for a garden (off unless turned on). */
+  netSetGardenSandbox: (garden, on) => invoke("net_set_garden_sandbox", { garden, on }),
   /** How the layer is enforced here: { mode: namespace | landlock | none | unenforced, namespace_error, landlock_error, fallback_agreed }. */
   netMode: () => invoke("net_mode"),
   netAgreeFallback: (agree) => invoke("net_agree_fallback", { agree }),

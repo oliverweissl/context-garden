@@ -144,9 +144,10 @@ ui("the Network settings tab shows the built-in agent list and adds a list (#81)
   await clickText(".settings-tabs button", "Network");
   await page.waitForSelector(".network .net-list");
   const body = await text(".settings-body");
-  assert.match(body, /Network security layer/);
   assert.match(body, /built-in/);
-  assert.equal(await page.$eval(".network input[type=checkbox]", (b) => b.checked), false, "off by default");
+  assert.match(body, /Switched on per garden/);
+  assert.doesNotMatch(body, /\bnull\b/, "no stray null where a notice is absent");
+  assert.match(body, /No garden is sandboxed/, "off unless turned on for a garden");
   // The mock machine has only the Landlock fallback: its hole is stated and it needs an agreement.
   assert.match(await text(".net-mode"), /Landlock fallback[\s\S]*any host on the proxy's port number[\s\S]*Until you agree/);
   await clickText(".net-mode button", "I understand, use the fallback");
@@ -312,12 +313,12 @@ ui("network activity lists every connection, filters the blocked ones, updates l
   assert.ok(cfg.gardens["payments-platform"].includes(allowed.id));
 });
 
-ui("with the layer on, the garden toolbar opens that garden's network activity (#81)", async () => {
+ui("with the garden sandboxed, its toolbar opens its network activity (#81)", async () => {
   await open("#/garden/payments-platform");
   await page.waitForSelector(".toolbar");
   assert.equal(await page.$eval(".toolbar", (t) => [...t.querySelectorAll("button")].find((b) => b.textContent.includes("Network")).hidden), true, "off: no button");
   // Same page (the mock keeps its state per page): switch it on, leave and come back.
-  await page.evaluate(async () => (await import("/src/api.js")).api.netSetEnabled(true));
+  await page.evaluate(async () => (await import("/src/api.js")).api.netSetGardenSandbox("payments-platform", true));
   await page.click(".brand");
   await wait(300);
   await page.evaluate(() => { location.hash = "#/garden/payments-platform"; });
@@ -340,4 +341,35 @@ ui("a prompt for one of the agents' own hosts offers the built-in list for the g
   await page.waitForFunction(() => !document.querySelector(".net-prompt"));
   const cfg = await page.evaluate(async () => (await import("/src/api.js")).api.netConfig());
   assert.ok(cfg.gardens["payments-platform"].includes("agent-endpoints"));
+});
+
+ui("the sandbox is switched on per garden in its settings, and only for that garden (#81)", async () => {
+  await open("#/garden/payments-platform");
+  await page.waitForSelector(".toolbar");
+  await page.click("#settings");
+  await clickText(".settings-tabs button", "Network");
+  await page.waitForSelector(".network .net-switch");
+  const box = ".network .net-switch input";
+  assert.equal(await page.$eval(box, (b) => b.checked), false, "off unless turned on");
+  assert.match(await text(".settings-body"), /only way out is the app's proxy/);
+  await page.click(box);
+  await page.waitForFunction(() => /Sandbox on/.test(document.body.innerText));
+  const cfg = await page.evaluate(async () => (await import("/src/api.js")).api.netConfig());
+  assert.deepEqual(cfg.sandboxed, ["payments-platform"]);
+  // The app's own Network tab (the last one) names it.
+  const tabs = await page.$$(".settings-tabs button");
+  await tabs[tabs.length - 1].click();
+  await page.waitForSelector(".network .net-on");
+  assert.match(await text(".network .net-on"), /Sandboxed: payments-platform/);
+});
+
+ui("planting a garden can turn its sandbox on (#81)", async () => {
+  await open("#/new");
+  assert.match(await text("#app"), /Sandbox this garden's agents/);
+  await page.type("input[placeholder^='e.g.']", "Locked");
+  await page.click("input[name=sandbox]");
+  await clickText("#app .btn.primary", "Plant empty garden");
+  await page.waitForFunction(() => /planting/i.test(document.body.innerText));
+  const cfg = await page.evaluate(async () => (await import("/src/api.js")).api.netConfig());
+  assert.equal(cfg.sandboxed.length, 1, JSON.stringify(cfg.sandboxed));
 });

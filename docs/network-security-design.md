@@ -5,7 +5,7 @@ Status: **confirmed by the owner** (2026-11-27), with the decisions in section 8
 ## 1. Requirements (from the owner, not reinterpreted)
 
 1. Everything agents run is inside a sandbox, and **all** network traffic goes through the app's security layer. Where the OS offers enforcement that programs cannot bypass, use it. A proxy that programs can ignore is not enough.
-2. The feature is **off by default** and can be switched on and off.
+2. The feature is **off by default** and can be switched on and off, **per garden** (changed 2026-12-26: explicitly, in the garden's settings or when planting it; there is no app-wide switch).
 3. Rules match **hostnames, domains and IP ranges (CIDR)**. No URL/path matching, no preset groups.
 4. Users define **named lists** (allow lists / deny lists) that can be combined. Rules apply **per open garden**.
 5. A connection the open garden's rules do not cover opens a **popup with four choices**: accept once / accept and add to allow list / decline once / decline and add to deny list.
@@ -28,8 +28,8 @@ Status: **confirmed by the owner** (2026-11-27), with the decisions in section 8
 - **One proxy listener per agent terminal.** The listener knows which terminal, and therefore which garden, a connection comes from, so no credentials are needed in the proxy URL. Each listener is a loopback TCP port. On Linux it serves only processes of the user running the app (the connecting socket's owner, checked per connection), so other users of the machine cannot use it as a relay. Inside the sandbox a terminal reaches only its own listener (3.1). Credentials in the proxy URL were tried instead and dropped: Ubuntu's npm 9.2 does not send them on CONNECT and failed with 407.
 - **The OS sandbox is the enforcement and the proxy is the decision point.** Inside the sandbox, the only route out is that terminal's proxy. A program that ignores the proxy variables gets no network: it fails closed.
 - The proxy resolves DNS itself (CONNECT by hostname, SOCKS5 with remote DNS). The sandbox needs no DNS, and every decision sees the hostname and the resolved addresses.
-- With the feature **off** (the default), nothing changes: no sandbox, no proxy variables, today's behaviour.
-- Switching it on or off, or changing a garden's lists, applies to agent terminals **started or resumed afterwards**. A running terminal cannot be moved into or out of a sandbox. The UI marks such terminals, like the existing "older skills" marker.
+- For a garden with the sandbox **off** (the default), nothing changes: no sandbox, no proxy variables, today's behaviour.
+- Switching a garden's sandbox on or off, or changing its lists, applies to agent terminals **started or resumed afterwards**. A running terminal cannot be moved into or out of a sandbox. The UI marks such terminals, like the existing "older skills" marker.
 - Scope is network only. The sandbox gives the agent the same filesystem view as today; filesystem restriction is not part of #81.
 
 ## 3. Per-OS enforcement
@@ -157,7 +157,9 @@ Caveats:
 3. **Linux Landlock + seccomp fallback is allowed, but only explicitly.** The active mode is always shown, the fallback's address hole is stated, and the fallback applies only after the user has seen that and agreed. If neither mode works, agent terminals do not start while the feature is on (section 3.1).
 4. **Windows: a separate sandbox user with a one-time elevated setup** is accepted (section 3.3).
 
-## 9. Monitoring and the rules' integrity (2026-12-26)
+## 9. Monitoring, the rules' integrity and the per-garden switch (2026-12-26)
+
+- **Per-garden switch.** The sandbox is switched on per garden, never app-wide: a checkbox in the garden's settings (Network) and on the plant page, off unless the user turns it on. It is stored in `network.json` (`sandboxed`: garden ids), so it is held by the app like the lists (next point). A file from before this change with the app-wide switch on is migrated once: every garden that exists gets its sandbox on, so none loses it. Settings → Network lists the sandboxed gardens; the enforcement mode and the lists stay app-wide.
 
 - **Activity log.** The proxy records every connection: time, garden, terminal, host and port, resolved addresses, protocol (CONNECT, plain HTTP, SOCKS5), the decision (allowed or denied by a named list, or the user's answer: accepted, declined, timed out), and, once it closes, the bytes sent and received. Plain `http://` requests also record the method and URL; for HTTPS only the host is known, since the proxy does not decrypt TLS (section 4). The last 2000 connections of the app run are kept in memory and sent to the windows as `net-activity` events. **Network activity** (Settings → Network, garden settings → Network, and ⛨ Network in a garden's terminal toolbar while the layer is on) lists them with filters (garden, blocked / allowed / asked about, text) and adds a row's host to one of its garden's allow or deny lists.
 - **Rules held by the app.** The sandbox restricts the network, not files (section 2), so an agent terminal can write `network.json`. The app therefore loads the rules once per run and changes them only through its own commands: an edit to the file behind the app's back is not used, Settings → Network says the file was changed outside the app, and the next change through the app writes the app's rules back. This does not survive a restart: a file changed while the app was closed is loaded as it is. Closing that needs the sandbox to keep agents from writing the app's files, which belongs to extending the sandbox beyond the network (the next design).

@@ -1175,10 +1175,10 @@ export async function terminalArea(garden) {
   const where = folderPicker(garden);
   // The network security layer's log, for this garden (only while the layer is on).
   const netBtn = h("button", {
-    class: "btn", hidden: true, title: "Connections this garden's agents made, and how each was decided",
+    class: "btn", hidden: true, title: "This garden is sandboxed: the connections its agents made, and how each was decided",
     onclick: () => openActivity({ garden: garden.id }),
   }, "⛨ Network");
-  api.netConfig().then((c) => { netBtn.hidden = !c.enabled; }).catch(() => {});
+  api.netConfig().then((c) => { netBtn.hidden = !c.sandboxed.includes(garden.id); }).catch(() => {});
   const layout = h("div", { class: "seg", title: "Rearrange all terminals" }, ["grid", "columns", "rows"].map((l) =>
     h("button", { onclick: () => ws.arrange(l) }, l)));
 

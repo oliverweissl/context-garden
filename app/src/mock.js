@@ -66,6 +66,11 @@ const handlers = {
   default_root: () => "/Users/me/gardens",
   list_gardens: () => gardens,
   get_garden: ({ id }) => gardens.find((g) => g.id === id),
+  create_garden: ({ name, root, layout, protocol }) => {
+    const g = { id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, root, layout, protocol, repo_inputs: [], group_inputs: [], repos: [], skills: {}, created_at: 0, terminals: [] };
+    gardens.push(g);
+    return g;
+  },
   plan_garden: () => ({
     repos: [
       ...gardens[0].repos.map((r) => ({ ...r, status: "pending", error: null })),
@@ -153,7 +158,7 @@ const handlers = {
   get_settings: () => ({ worktrees: true }),
   // Network rules (#81): just enough to click through the Network tabs in a browser.
   net_config: () => mockNet,
-  net_set_enabled: ({ enabled }) => ((mockNet = { ...mockNet, enabled }), mockNet),
+  net_set_garden_sandbox: ({ garden, on }) => ((mockNet = { ...mockNet, sandboxed: [...mockNet.sandboxed.filter((g) => g !== garden), ...(on ? [garden] : [])] }), mockNet),
   net_mode: () => ({ mode: "landlock", namespace_error: "user namespace: Operation not permitted", landlock_error: null, fallback_agreed: !!mockNet.fallback_agreed, file_changed: false }),
   net_activity: () => mockActivity,
   net_add_entry: ({ id, entry }) => {
@@ -202,7 +207,7 @@ const mockActivity = [
   act(4, "evil.example", "denied", "Blocked"),
   act(5, "example.org", "accepted", null, { port: 80, via: "http", url: "GET http://example.org/index.html" }),
 ];
-let mockNet = { enabled: false, gardens: {}, lists: [{ id: "agent-endpoints", name: "Agent endpoints", kind: "allow", builtin: true, entries: ["api.anthropic.com", "chatgpt.com"] }] };
+let mockNet = { sandboxed: [], gardens: {}, lists: [{ id: "agent-endpoints", name: "Agent endpoints", kind: "allow", builtin: true, entries: ["api.anthropic.com", "chatgpt.com"] }] };
 
 export function mockInvoke(cmd, args) {
   const fn = handlers[cmd];
