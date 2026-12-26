@@ -11,6 +11,28 @@ import { paneHere } from "../terminals.js";
 
 const open = new Map(); // prompt id -> modal
 
+/**
+ * Add `entry` to an allow or deny list of a garden: the first such list it uses, or a
+ * new one ("Allowed in this garden" / "Blocked in this garden") added to it. Resolves the list.
+ */
+export async function addToGardenList(garden, kind, entry, listId = null) {
+  let cfg = await api.netConfig();
+  const ids = cfg.gardens[garden] ?? [];
+  let list = cfg.lists.find((l) => l.id === listId)
+    || cfg.lists.find((l) => l.kind === kind && ids.includes(l.id) && !l.builtin);
+  if (!list) {
+    const name = `${kind === "allow" ? "Allowed" : "Blocked"} in this garden`;
+    cfg = await api.netSaveList({ id: "", name, kind, entries: [], builtin: false });
+    list = cfg.lists[cfg.lists.length - 1];
+    cfg = await api.netSetGardenLists(garden, [...ids, list.id]);
+  }
+  await api.netAddEntry(list.id, entry);
+  return list;
+}
+
+/** The built-in list of the agents' own hosts (not used by a garden until selected). */
+const BUILTIN = "agent-endpoints";
+
 /** host -> suggestions for the entry: the host, its domain with subdomains, or the address. */
 export function suggestions(host, ips = []) {
   const out = [host];
@@ -28,7 +50,28 @@ async function show(p) {
   } catch (e) {
     return toast(errText(e), "error");
   }
-  const ids = cfg.gardens[p.garden] ?? ["agent-endpoints"];
+  const ids = cfg.gardens[p.garden] ?? [];
+  // One of the hosts the agents need to run: offer the built-in list for the whole garden.
+  const builtin = cfg.lists.find((l) => l.id === BUILTIN && l.entries.includes(p.host.toLowerCase()));
+  const useBuiltin = builtin && !ids.includes(BUILTIN)
+    ? h("div", { class: "card net-builtin" },
+      h("p", { class: "small" }, `${p.host} is one of the hosts the agents need to run (${builtin.name}, ${builtin.entries.length} hosts).`),
+      h("div", { class: "row end" }, h("button", {
+        class: "btn primary",
+        onclick: async (e) => {
+          e.target.disabled = true;
+          try {
+            await api.netSetGardenLists(p.garden, [...ids, BUILTIN]);
+            await api.netAnswer(p.id, "accept_once", null, null);
+            m.close();
+            toast(`${builtin.name} allowed in this garden`);
+          } catch (err) {
+            e.target.disabled = false;
+            toast(errText(err), "error");
+          }
+        },
+      }, `Allow all ${builtin.name.toLowerCase()} in this garden`)))
+    : null;
   const listsOf = (kind) => cfg.lists.filter((l) => l.kind === kind && ids.includes(l.id));
   const NEW = "__new__";
   const picker = (kind) => h("select", {},
@@ -79,6 +122,7 @@ async function show(p) {
     h("p", {}, h("b", {}, p.terminal), " wants to connect to ", h("code", {}, `${p.host}:${p.port}`),
       p.ips.length ? h("span", { class: "faint small" }, ` (${p.ips.join(", ")})`) : null),
     h("p", { class: "muted small" }, "No list of this garden covers it."),
+    useBuiltin,
     h("div", { class: "row" }, h("span", { class: "small" }, "Entry to add:"), entry),
     h("div", { class: "chips" }, ...chips),
     h("div", { class: "net-choices" },

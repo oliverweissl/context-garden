@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { h, toast, errText } from "../ui.js";
+import { openActivity } from "./netactivity.js";
 
 // Network rules (#81, docs/network-security-design.md): named allow / deny lists of
 // hostnames, *.domains and IP ranges, combined per garden, applied by the app's
@@ -30,8 +31,9 @@ export async function networkPanel() {
     }), `Saved ${name.value || "list"}`);
     return h("div", { class: "card net-list" },
       h("div", { class: "row" }, name, kind,
-        list.builtin ? h("span", { class: "chip", title: "Allowed by default so the agents work; edit or reset it, it cannot be deleted" }, "built-in") : null),
-      list.builtin ? h("p", { class: "faint small" }, "The hosts Claude Code and Codex need to run. Selected in every garden unless the garden turns it off.") : null,
+        list.builtin ? h("span", { class: "chip", title: "Ready-made list of the agents' own hosts; edit or reset it, it cannot be deleted" }, "built-in") : null),
+      list.builtin ? h("p", { class: "faint small" }, "The hosts Claude Code and Codex need to run. No garden uses it until you select it "
+        + "(garden settings → Network) or allow it from a prompt: nothing is allowed by default.") : null,
       entries,
       h("div", { class: "row end" },
         list.builtin
@@ -82,6 +84,15 @@ export async function networkPanel() {
         " Not enforced on this system yet: a program that ignores the proxy settings (HTTPS_PROXY and friends) is not stopped."));
   }
 
+  /** network.json was edited outside the app (for example by an agent): those edits are not used. */
+  function changedBox() {
+    if (!mode.file_changed) return null;
+    return h("div", { class: "card net-mode" },
+      h("p", { class: "small warn" }, "network.json was changed outside the app while it ran."),
+      h("p", { class: "faint small" }, "The app ignores that change and keeps deciding with the rules shown here; "
+        + "saving any list writes them back. Agent terminals can write files in your home folder, so check what changed it."));
+  }
+
   function draw() {
     const box = h("input", {
       type: "checkbox", checked: cfg.enabled,
@@ -93,7 +104,9 @@ export async function networkPanel() {
       h("p", { class: "faint small" },
         "Off by default. When on, agent terminals started or resumed afterwards reach the network through the app's "
         + "proxy, which applies the open garden's lists and asks about anything they do not cover (declined after 60 s "
-        + "without an answer)."),
+        + "without an answer). Nothing is allowed until you allow it."),
+      h("div", { class: "row" }, h("button", { class: "btn", onclick: () => openActivity() }, "Show network activity")),
+      changedBox(),
       modeBox(),
       h("p", { class: "muted small" }, HELP),
       ...cfg.lists.map(listCard),
@@ -109,7 +122,7 @@ export async function networkPanel() {
 export async function gardenNetworkPanel(garden) {
   const root = h("div", { class: "network" });
   let cfg = await api.netConfig();
-  const chosen = () => cfg.gardens[garden.id] ?? ["agent-endpoints"];
+  const chosen = () => cfg.gardens[garden.id] ?? [];
 
   function draw() {
     const ids = chosen();
@@ -136,10 +149,12 @@ export async function gardenNetworkPanel(garden) {
       .catch((e) => { out.className = "small warn"; out.textContent = errText(e); });
     host.addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
     root.replaceChildren(
-      h("p", { class: "muted small" }, `Lists combined for ${garden.name}. Deny wins, then allow; anything else is asked about. `
+      h("p", { class: "muted small" }, `Lists combined for ${garden.name}. Deny wins, then allow; anything else is asked about, `
+        + "so with no list selected every connection is asked about. "
         + "Edit the lists in the app settings (Network tab)."),
       ...(cfg.lists.length ? boxes : [h("p", { class: "faint small" }, "No lists yet.")]),
       h("div", { class: "row" }, host, h("button", { class: "btn", onclick: check }, "Check"), out),
+      h("div", { class: "row" }, h("button", { class: "btn", onclick: () => openActivity({ garden: garden.id }) }, "Show this garden's network activity")),
       cfg.enabled ? null : h("p", { class: "faint small" }, "The network security layer is off (app settings → Network)."));
   }
   draw();

@@ -154,7 +154,12 @@ const handlers = {
   // Network rules (#81): just enough to click through the Network tabs in a browser.
   net_config: () => mockNet,
   net_set_enabled: ({ enabled }) => ((mockNet = { ...mockNet, enabled }), mockNet),
-  net_mode: () => ({ mode: "landlock", namespace_error: "user namespace: Operation not permitted", landlock_error: null, fallback_agreed: !!mockNet.fallback_agreed }),
+  net_mode: () => ({ mode: "landlock", namespace_error: "user namespace: Operation not permitted", landlock_error: null, fallback_agreed: !!mockNet.fallback_agreed, file_changed: false }),
+  net_activity: () => mockActivity,
+  net_add_entry: ({ id, entry }) => {
+    mockNet = { ...mockNet, lists: mockNet.lists.map((l) => (l.id === id && !l.entries.includes(entry) ? { ...l, entries: [...l.entries, entry] } : l)) };
+    return mockNet;
+  },
   net_agree_fallback: ({ agree }) => ((mockNet = { ...mockNet, fallback_agreed: agree }), mockNet),
   net_save_list: ({ list }) => {
     const id = list.id || `list-${mockNet.lists.length}`;
@@ -184,6 +189,19 @@ let mockLinks = [];
 /** Every terminal_spawn, for the UI suite. */
 const spawned = [];
 if (typeof window !== "undefined") window.cgMockSpawned = spawned;
+const t0 = Math.floor(Date.now() / 1000) - 120;
+const act = (id, host, decision, list, extra = {}) => ({
+  id, at: t0 + id * 10, garden: "payments-platform", key: "a", terminal: "Claude Code", host, port: 443, ips: ["203.0.113.7"],
+  via: "connect", url: null, decision, list, error: null, sent: decision === "allowed" || decision === "accepted" ? 4200 : 0,
+  received: decision === "allowed" || decision === "accepted" ? 91000 : 0, ended: t0 + id * 10 + 3, ...extra,
+});
+const mockActivity = [
+  act(1, "api.anthropic.com", "allowed", "Agent endpoints"),
+  act(2, "registry.npmjs.org", "accepted", null),
+  act(3, "paste.example", "declined", null),
+  act(4, "evil.example", "denied", "Blocked"),
+  act(5, "example.org", "accepted", null, { port: 80, via: "http", url: "GET http://example.org/index.html" }),
+];
 let mockNet = { enabled: false, gardens: {}, lists: [{ id: "agent-endpoints", name: "Agent endpoints", kind: "allow", builtin: true, entries: ["api.anthropic.com", "chatgpt.com"] }] };
 
 export function mockInvoke(cmd, args) {

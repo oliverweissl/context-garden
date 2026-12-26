@@ -17,7 +17,7 @@
 
 use crate::netrules::{decide, Decision, List};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +28,50 @@ use std::time::Duration;
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEAD: usize = 32 * 1024;
+/// Connections kept in the activity log (oldest dropped first).
+const LOG_SIZE: usize = 2000;
+
+/// One connection an agent terminal made through its proxy (event `net-activity`,
+/// sent when it is decided and again when it ends).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Activity {
+    pub id: u64,
+    /// Unix seconds when it was decided.
+    pub at: u64,
+    pub garden: String,
+    pub key: String,
+    pub terminal: String,
+    pub host: String,
+    pub port: u16,
+    pub ips: Vec<String>,
+    /// "connect" (HTTPS and other TCP), "http" (plain http://) or "socks".
+    pub via: &'static str,
+    /// Plain http:// only: method and URL. HTTPS is encrypted, so only the host is known.
+    pub url: Option<String>,
+    /// "allowed" / "denied" by a list, or the user's answer: "accepted", "declined", "timed out".
+    pub decision: &'static str,
+    /// The list that allowed or denied it.
+    pub list: Option<String>,
+    /// Allowed but the host could not be reached.
+    pub error: Option<String>,
+    /// Bytes from the terminal to the host, and back; final once `ended` is set.
+    pub sent: u64,
+    pub received: u64,
+    pub ended: Option<u64>,
+}
+
+/// Unix seconds.
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// How a prompt ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcome {
+    Accept,
+    Decline,
+    Timeout,
+}
 
 /// What the window shows (event `net-prompt`).
 #[derive(Clone, Debug, Serialize)]
@@ -51,9 +95,11 @@ pub trait Env: Send + Sync {
     fn ask(&self, prompt: &Prompt);
     /// A prompt is over: answered (`allowed`) or timed out (None).
     fn done(&self, id: u64, allowed: Option<bool>);
+    /// A connection was decided, or ended (the activity log).
+    fn activity(&self, _: &Activity) {}
 }
 
-type Slot = Arc<(Mutex<Option<bool>>, Condvar)>;
+type Slot = Arc<(Mutex<Option<Outcome>>, Condvar)>;
 
 struct Pending {
     garden: String,
@@ -74,6 +120,8 @@ struct Inner {
     listeners: HashMap<String, Listener>,
     pending: HashMap<u64, Pending>,
     next: u64,
+    log: VecDeque<Activity>,
+    next_log: u64,
 }
 
 #[derive(Clone)]
@@ -143,32 +191,67 @@ impl NetProxy {
             // Set under the lock, so a timeout racing with this answer sees it.
             let mut g = self.inner.lock().unwrap();
             let p = g.pending.remove(&id).ok_or("that question was already answered or timed out")?;
-            *p.slot.0.lock().unwrap() = Some(allow);
+            *p.slot.0.lock().unwrap() = Some(if allow { Outcome::Accept } else { Outcome::Decline });
             p.slot.1.notify_all();
         }
         self.env.done(id, Some(allow));
         Ok(())
     }
 
-    /// Allow or decline one connection to `host` (resolved to `ips`) for a garden.
-    fn check(&self, key: &str, garden: &str, title: &str, host: &str, port: u16, ips: &[IpAddr]) -> Result<(), String> {
+    /// The activity log, oldest first.
+    pub fn activity(&self) -> Vec<Activity> {
+        self.inner.lock().unwrap().log.iter().cloned().collect()
+    }
+
+    /// Add a connection to the log; its id.
+    fn record(&self, mut a: Activity) -> u64 {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.next_log += 1;
+            a.id = g.next_log;
+            if g.log.len() >= LOG_SIZE {
+                g.log.pop_front();
+            }
+            g.log.push_back(a.clone());
+        }
+        self.env.activity(&a);
+        a.id
+    }
+
+    /// A logged connection closed: its byte counts.
+    fn finish(&self, id: u64, sent: u64, received: u64) {
+        let done = {
+            let mut g = self.inner.lock().unwrap();
+            g.log.iter_mut().find(|a| a.id == id).map(|a| {
+                a.sent = sent;
+                a.received = received;
+                a.ended = Some(now());
+                a.clone()
+            })
+        };
+        if let Some(a) = done {
+            self.env.activity(&a);
+        }
+    }
+
+    /// Allow or decline one connection to `host` (resolved to `ips`) for a garden:
+    /// (allowed, how it was decided, the list that decided it).
+    fn check(&self, key: &str, garden: &str, title: &str, host: &str, port: u16, ips: &[IpAddr]) -> (bool, &'static str, Option<String>) {
         let lists = self.env.lists(garden);
         let refs: Vec<&List> = lists.iter().collect();
         match decide(&refs, host, ips) {
-            Decision::Allow { .. } => Ok(()),
-            Decision::Deny { list } => Err(format!("denied by the list \"{list}\"")),
-            Decision::Ask => {
-                if self.ask(key, garden, title, host, port, ips) {
-                    Ok(())
-                } else {
-                    Err("declined".into())
-                }
-            }
+            Decision::Allow { list } => (true, "allowed", Some(list)),
+            Decision::Deny { list } => (false, "denied", Some(list)),
+            Decision::Ask => match self.ask(key, garden, title, host, port, ips) {
+                Outcome::Accept => (true, "accepted", None),
+                Outcome::Decline => (false, "declined", None),
+                Outcome::Timeout => (false, "timed out", None),
+            },
         }
     }
 
     /// Hold until the user answers; one prompt per (garden, host) at a time.
-    fn ask(&self, key: &str, garden: &str, title: &str, host: &str, port: u16, ips: &[IpAddr]) -> bool {
+    fn ask(&self, key: &str, garden: &str, title: &str, host: &str, port: u16, ips: &[IpAddr]) -> Outcome {
         let (id, slot, new) = {
             let mut g = self.inner.lock().unwrap();
             match g.pending.iter().find(|(_, p)| p.garden == garden && p.host == host) {
@@ -205,7 +288,7 @@ impl NetProxy {
             let mut g = self.inner.lock().unwrap();
             let gone = g.pending.remove(&id).is_some();
             if gone {
-                *lock.lock().unwrap() = Some(false);
+                *lock.lock().unwrap() = Some(Outcome::Timeout);
                 cv.notify_all();
             }
             gone
@@ -213,7 +296,7 @@ impl NetProxy {
         if timed_out {
             self.env.done(id, None);
         }
-        let decided = lock.lock().unwrap().unwrap_or(false);
+        let decided = lock.lock().unwrap().unwrap_or(Outcome::Timeout);
         decided
     }
 
@@ -229,30 +312,62 @@ impl NetProxy {
         }
         let result = if first[0] == 5 { self.socks5(&mut client, key, garden, title) } else { self.http(&mut client, key, garden, title) };
         match result {
-            Ok((upstream, leftover)) => {
+            Ok((upstream, leftover, log)) => {
                 let _ = client.set_read_timeout(None);
-                pipe(client, upstream, leftover);
+                let (sent, received) = pipe(client, upstream, leftover);
+                self.finish(log, sent, received);
             }
             Err(e) => eprintln!("network proxy ({title}): {e}"),
         }
     }
 
-    /// Resolve, check, dial. Err(reason) when declined or unreachable.
-    fn open(&self, key: &str, garden: &str, title: &str, host: &str, port: u16) -> Result<TcpStream, (bool, String)> {
+    /// Resolve, check, dial, and log it. Ok(upstream, log id); Err((declined, reason)).
+    #[allow(clippy::too_many_arguments)]
+    fn open(&self, key: &str, garden: &str, title: &str, host: &str, port: u16, via: &'static str, url: Option<String>) -> Result<(TcpStream, u64), (bool, String)> {
         let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().map(|a| a.collect()).unwrap_or_default();
         let ips: Vec<IpAddr> = addrs.iter().map(|a| a.ip()).collect();
-        self.check(key, garden, title, host, port, &ips).map_err(|e| (true, e))?;
+        let (allowed, decision, list) = self.check(key, garden, title, host, port, &ips);
+        let mut entry = Activity {
+            id: 0,
+            at: now(),
+            garden: garden.into(),
+            key: key.into(),
+            terminal: title.into(),
+            host: host.into(),
+            port,
+            ips: ips.iter().map(|i| i.to_string()).collect(),
+            via,
+            url,
+            decision,
+            list: list.clone(),
+            error: None,
+            sent: 0,
+            received: 0,
+            ended: None,
+        };
+        if !allowed {
+            entry.ended = Some(entry.at);
+            self.record(entry);
+            return Err((true, match (decision, list) {
+                ("denied", Some(l)) => format!("denied by the list \"{l}\""),
+                ("timed out", _) => "declined (no answer in time)".into(),
+                _ => "declined".into(),
+            }));
+        }
         let mut last = format!("{host} did not resolve");
         for a in &addrs {
             match TcpStream::connect_timeout(a, CONNECT_TIMEOUT) {
-                Ok(s) => return Ok(s),
+                Ok(s) => return Ok((s, self.record(entry))),
                 Err(e) => last = format!("{a}: {e}"),
             }
         }
+        entry.error = Some(last.clone());
+        entry.ended = Some(entry.at);
+        self.record(entry);
         Err((false, last))
     }
 
-    fn http(&self, client: &mut TcpStream, key: &str, garden: &str, title: &str) -> Result<(TcpStream, Vec<u8>), String> {
+    fn http(&self, client: &mut TcpStream, key: &str, garden: &str, title: &str) -> Result<(TcpStream, Vec<u8>, u64), String> {
         let (head, rest) = read_head(client)?;
         let text = String::from_utf8_lossy(&head).to_string();
         let mut lines = text.split("\r\n");
@@ -266,10 +381,10 @@ impl NetProxy {
         };
         if method.eq_ignore_ascii_case("CONNECT") {
             let Some((host, port)) = split_host_port(target, 443) else { return Err(refuse(client, "400 Bad Request", "bad CONNECT target")) };
-            return match self.open(key, garden, title, &host, port) {
-                Ok(up) => {
+            return match self.open(key, garden, title, &host, port, "connect", None) {
+                Ok((up, log)) => {
                     client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").map_err(|e| e.to_string())?;
-                    Ok((up, rest))
+                    Ok((up, rest, log))
                 }
                 Err((true, why)) => Err(refuse(client, "403 Forbidden", &format!("{host} {why}"))),
                 Err((false, why)) => Err(refuse(client, "502 Bad Gateway", &why)),
@@ -280,8 +395,8 @@ impl NetProxy {
         let (authority, path) = after.split_at(after.find('/').unwrap_or(after.len()));
         let path = if path.is_empty() { "/" } else { path };
         let Some((host, port)) = split_host_port(authority, 80) else { return Err(refuse(client, "400 Bad Request", "bad URL")) };
-        match self.open(key, garden, title, &host, port) {
-            Ok(mut up) => {
+        match self.open(key, garden, title, &host, port, "http", Some(format!("{method} {target}"))) {
+            Ok((mut up, log)) => {
                 let mut out = format!("{method} {path} {version}\r\n");
                 for l in lines.filter(|l| !l.is_empty()) {
                     let name = l.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
@@ -292,14 +407,14 @@ impl NetProxy {
                 }
                 out.push_str("Connection: close\r\n\r\n");
                 up.write_all(out.as_bytes()).map_err(|e| e.to_string())?;
-                Ok((up, rest))
+                Ok((up, rest, log))
             }
             Err((true, why)) => Err(refuse(client, "403 Forbidden", &format!("{host} {why}"))),
             Err((false, why)) => Err(refuse(client, "502 Bad Gateway", &why)),
         }
     }
 
-    fn socks5(&self, client: &mut TcpStream, key: &str, garden: &str, title: &str) -> Result<(TcpStream, Vec<u8>), String> {
+    fn socks5(&self, client: &mut TcpStream, key: &str, garden: &str, title: &str) -> Result<(TcpStream, Vec<u8>, u64), String> {
         let io = |e: std::io::Error| e.to_string();
         let mut hello = [0u8; 2];
         client.read_exact(&mut hello).map_err(io)?;
@@ -345,10 +460,10 @@ impl NetProxy {
             reply(client, 7);
             return Err("SOCKS: only CONNECT".into());
         }
-        match self.open(key, garden, title, &host, port) {
-            Ok(up) => {
+        match self.open(key, garden, title, &host, port, "socks", None) {
+            Ok((up, log)) => {
                 reply(client, 0);
-                Ok((up, vec![]))
+                Ok((up, vec![], log))
             }
             Err((true, why)) => {
                 reply(client, 2); // connection not allowed by ruleset
@@ -424,20 +539,22 @@ fn split_host_port(s: &str, default: u16) -> Option<(String, u16)> {
     }
 }
 
-/// Copy both ways until either side closes.
-fn pipe(client: TcpStream, upstream: TcpStream, leftover: Vec<u8>) {
-    let (Ok(mut c2), Ok(mut u2)) = (client.try_clone(), upstream.try_clone()) else { return };
+/// Copy both ways until either side closes: (bytes sent to the host, bytes received).
+fn pipe(client: TcpStream, upstream: TcpStream, leftover: Vec<u8>) -> (u64, u64) {
+    let (Ok(mut c2), Ok(mut u2)) = (client.try_clone(), upstream.try_clone()) else { return (0, 0) };
     let (mut client, mut upstream) = (client, upstream);
     if !leftover.is_empty() && upstream.write_all(&leftover).is_err() {
-        return;
+        return (0, 0);
     }
+    let first = leftover.len() as u64;
     let up = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut c2, &mut u2);
+        let n = std::io::copy(&mut c2, &mut u2).unwrap_or(0);
         let _ = u2.shutdown(Shutdown::Write);
+        n
     });
-    let _ = std::io::copy(&mut upstream, &mut client);
+    let received = std::io::copy(&mut upstream, &mut client).unwrap_or(0);
     let _ = client.shutdown(Shutdown::Write);
-    let _ = up.join();
+    (first + up.join().unwrap_or(0), received)
 }
 
 #[cfg(test)]
@@ -450,8 +567,12 @@ mod tests {
         lists: Mutex<Vec<List>>,
         asked: Mutex<Sender<Prompt>>,
         done: Mutex<Vec<(u64, Option<bool>)>>,
+        log: Mutex<Vec<Activity>>,
     }
     impl Env for Fake {
+        fn activity(&self, a: &Activity) {
+            self.log.lock().unwrap().push(a.clone());
+        }
         fn lists(&self, _: &str) -> Vec<List> {
             self.lists.lock().unwrap().clone()
         }
@@ -469,7 +590,7 @@ mod tests {
 
     fn setup(lists: Vec<List>, timeout: Duration) -> (NetProxy, Arc<Fake>, Receiver<Prompt>, u16) {
         let (tx, rx) = channel();
-        let fake = Arc::new(Fake { lists: Mutex::new(lists), asked: Mutex::new(tx), done: Mutex::new(vec![]) });
+        let fake = Arc::new(Fake { lists: Mutex::new(lists), asked: Mutex::new(tx), done: Mutex::new(vec![]), log: Mutex::new(vec![]) });
         let proxy = NetProxy::new(fake.clone(), timeout);
         let port = proxy.listen("k", "g", "Term").unwrap();
         (proxy, fake, rx, port)
@@ -620,6 +741,62 @@ mod tests {
         let _c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
         let (s, _) = l.accept().unwrap();
         assert!(same_user(&s), "found in /proc/net/tcp with this uid");
+    }
+
+    /// The log once `n` entries have ended (pipes finish on their own threads).
+    fn ended(p: &NetProxy, n: usize) -> Vec<Activity> {
+        for _ in 0..50 {
+            let log = p.activity();
+            if log.iter().filter(|a| a.ended.is_some()).count() >= n {
+                return log;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        p.activity()
+    }
+
+    #[test]
+    fn every_connection_is_logged_with_its_decision_and_bytes() {
+        let o = origin();
+        let (p, fake, rx, port) = setup(vec![list(Kind::Allow, &["127.0.0.0/8"])], Duration::from_millis(500));
+        connect_via(port, &format!("127.0.0.1:{o}"));
+        *fake.lists.lock().unwrap() = vec![list(Kind::Deny, &["127.0.0.1"])];
+        connect_via(port, &format!("127.0.0.1:{o}"));
+        // Not covered: declined once, then left to time out.
+        *fake.lists.lock().unwrap() = vec![];
+        let t = std::thread::spawn(move || connect_via(port, &format!("127.0.0.1:{o}")));
+        let asked = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        p.answer(asked.id, false).unwrap();
+        t.join().unwrap();
+        let r = connect_via(port, &format!("127.0.0.1:{o}"));
+        assert!(r.contains("no answer in time"), "{r}");
+        rx.recv_timeout(Duration::from_secs(1)).unwrap(); // that one's prompt
+        let mut h = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let t = std::thread::spawn(move || {
+            write!(h, "GET http://127.0.0.1:{o}/pkg?x=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+            let mut out = String::new();
+            let _ = h.read_to_string(&mut out);
+        });
+        p.answer(rx.recv_timeout(Duration::from_secs(5)).unwrap().id, true).unwrap();
+        t.join().unwrap();
+        let log = ended(&p, 5);
+        let got: Vec<_> = log.iter().map(|a| (a.decision, a.list.as_deref(), a.via)).collect();
+        assert_eq!(got, [
+            ("allowed", Some("Allow"), "connect"),
+            ("denied", Some("Deny"), "connect"),
+            ("declined", None, "connect"),
+            ("timed out", None, "connect"),
+            ("accepted", None, "http"),
+        ]);
+        let first = &log[0];
+        assert_eq!((first.host.as_str(), first.port, first.terminal.as_str(), first.garden.as_str()), ("127.0.0.1", o, "Term", "g"));
+        assert!(first.sent > 0 && first.received >= 5 && first.ended.is_some(), "{first:?}");
+        assert_eq!(log[4].url.as_deref(), Some(format!("GET http://127.0.0.1:{o}/pkg?x=1").as_str()));
+        assert!(log.iter().skip(1).take(3).all(|a| a.sent == 0 && a.ended.is_some()), "refused ones end at once");
+        // The windows hear about each one when it is decided and again when it ends.
+        let events = fake.log.lock().unwrap();
+        assert!(events.iter().any(|a| a.id == first.id && a.ended.is_none()));
+        assert!(events.iter().any(|a| a.id == first.id && a.ended.is_some()));
     }
 
     #[test]

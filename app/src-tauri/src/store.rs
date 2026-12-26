@@ -199,7 +199,14 @@ struct ProfileFile {
 pub struct Store {
     pub dir: PathBuf,
     lock: Mutex<()>,
+    /// network.json as loaded once and changed only through the app, and the file's
+    /// text as the app last read or wrote it (None: no file). Agent terminals can write
+    /// the file; the proxy keeps deciding with these rules (`net_file_changed`).
+    net: Mutex<Option<NetState>>,
 }
+
+/// The rules the app uses, and network.json's text when the app last read or wrote it.
+type NetState = (crate::netrules::NetConfig, Option<String>);
 
 fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
     match std::fs::read_to_string(path) {
@@ -212,7 +219,7 @@ fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T, S
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Store { dir, lock: Mutex::new(()) }
+        Store { dir, lock: Mutex::new(()), net: Mutex::new(None) }
     }
 
     fn gardens_path(&self) -> PathBuf {
@@ -273,27 +280,55 @@ impl Store {
         atomic_write(&self.dir.join("settings.json"), &(text + "\n"))
     }
 
-    /// Network rules (network.json); the built-in list is always there.
-    pub fn net(&self) -> Result<crate::netrules::NetConfig, String> {
-        let _g = self.lock.lock().unwrap();
-        let mut c: crate::netrules::NetConfig = read_json(&self.dir.join("network.json"))?;
-        c.ensure_builtin();
-        Ok(c)
+    /// The network rules held in memory, loaded from network.json the first time.
+    fn net_state(&self) -> Result<std::sync::MutexGuard<'_, Option<NetState>>, String> {
+        let mut state = self.net.lock().unwrap();
+        if state.is_none() {
+            let path = self.dir.join("network.json");
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => Some(t),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            let mut c: crate::netrules::NetConfig = match &text {
+                Some(t) => serde_json::from_str(t)
+                    .map_err(|e| format!("{} is not valid JSON ({e}); fix or move it", path.display()))?,
+                None => Default::default(),
+            };
+            c.ensure_builtin();
+            *state = Some((c, text));
+        }
+        Ok(state)
     }
 
-    /// Read-modify-write of network.json under the lock.
+    /// Network rules; the built-in list is always there.
+    pub fn net(&self) -> Result<crate::netrules::NetConfig, String> {
+        let _g = self.lock.lock().unwrap();
+        Ok(self.net_state()?.as_ref().unwrap().0.clone())
+    }
+
+    /// Change the network rules and write network.json.
     pub fn update_net<R>(
         &self,
         f: impl FnOnce(&mut crate::netrules::NetConfig) -> Result<R, String>,
     ) -> Result<R, String> {
         let _g = self.lock.lock().unwrap();
-        let path = self.dir.join("network.json");
-        let mut c: crate::netrules::NetConfig = read_json(&path)?;
-        c.ensure_builtin();
+        let mut state = self.net_state()?;
+        let mut c = state.as_ref().unwrap().0.clone();
         let out = f(&mut c)?;
-        let text = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
-        atomic_write(&path, &(text + "\n"))?;
+        let text = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())? + "\n";
+        atomic_write(&self.dir.join("network.json"), &text)?;
+        *state = Some((c, Some(text)));
         Ok(out)
+    }
+
+    /// network.json was changed by something other than the app since the app read
+    /// or wrote it. The app keeps using its own rules; saving writes them back.
+    pub fn net_file_changed(&self) -> Result<bool, String> {
+        let _g = self.lock.lock().unwrap();
+        let state = self.net_state()?;
+        let now = std::fs::read_to_string(self.dir.join("network.json")).ok();
+        Ok(now != state.as_ref().unwrap().1)
     }
 
     pub fn profiles(&self) -> Result<Vec<Profile>, String> {
@@ -343,6 +378,31 @@ mod tests {
         assert_eq!(replaced.len(), 2);
         let left: Vec<_> = g.terminals.iter().map(|t| (t.key.as_str(), t.open)).collect();
         assert_eq!(left, [("used", false), ("other", true)]);
+    }
+
+    #[test]
+    fn network_rules_changed_behind_the_apps_back_are_ignored_and_noticed() {
+        let dir = std::env::temp_dir().join(format!("cg-store-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::new(dir.clone());
+        assert!(!s.net().unwrap().enabled && !s.net_file_changed().unwrap());
+        s.update_net(|c| {
+            c.enabled = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!s.net_file_changed().unwrap());
+        // Something else (an agent in a terminal) rewrites the file.
+        std::fs::write(dir.join("network.json"), r#"{"enabled": false, "lists": [{"id": "x", "name": "x", "kind": "allow", "entries": ["0.0.0.0/0"]}]}"#).unwrap();
+        assert!(s.net_file_changed().unwrap());
+        let c = s.net().unwrap();
+        assert!(c.enabled && !c.lists.iter().any(|l| l.id == "x"), "still the app's rules");
+        // The next change through the app writes its own rules back.
+        s.update_net(|_| Ok(())).unwrap();
+        assert!(!s.net_file_changed().unwrap());
+        assert!(!std::fs::read_to_string(dir.join("network.json")).unwrap().contains("0.0.0.0/0"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
