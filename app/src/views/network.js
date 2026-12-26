@@ -106,7 +106,7 @@ export async function networkPanel() {
         + "proxy, which applies the open garden's lists and asks about anything they do not cover (declined after 60 s "
         + "without an answer). Nothing is allowed until you allow it."),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: () => openActivity() }, "Show network activity")),
-      changedBox(),
+      changedBox() || "",
       modeBox(),
       h("p", { class: "muted small" }, HELP),
       ...cfg.lists.map(listCard),
