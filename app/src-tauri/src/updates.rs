@@ -84,10 +84,12 @@ pub fn newer_release(current: &str) -> Result<Option<AppRelease>, String> {
 
 fn newest_above<'a>(current: &str, tags: impl Iterator<Item = &'a str>) -> Option<AppRelease> {
     let now = parse(current)?;
+    // A pre-release (1.2.0-rc1) is older than its release (1.2.0).
+    let pre = current.contains('-');
     // Pre-releases (v1.2.0-rc1) are not offered.
     tags.filter(|t| !t.contains('-'))
         .filter_map(|t| parse(t).map(|v| (v, t)))
-        .filter(|(v, _)| *v > now)
+        .filter(|(v, _)| *v > now || pre && *v == now)
         .max()
         .map(|(_, tag)| AppRelease {
             version: tag.trim_start_matches('v').to_string(),
@@ -141,6 +143,9 @@ mod tests {
         assert_eq!(r.version, "0.4.10");
         assert_eq!(r.url, format!("{REPO}/releases/tag/v0.4.10"));
         assert!(newest_above("0.4.10", tags.iter().copied()).is_none());
+        // A release candidate is offered its release.
+        assert_eq!(newest_above("0.4.10-rc1", tags.iter().copied()).unwrap().version, "0.4.10");
+        assert!(newest_above("0.5.0-rc1", tags.iter().copied()).is_none());
     }
 
     #[test]
