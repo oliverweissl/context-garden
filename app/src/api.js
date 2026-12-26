@@ -113,6 +113,10 @@ export const api = {
   netConfig: () => invoke("net_config"),
   /** Turn the sandbox on or off for a garden (off unless turned on). */
   netSetGardenSandbox: (garden, on) => invoke("net_set_garden_sandbox", { garden, on }),
+  /** A garden's additions to the sandbox's file view: { writable, hidden, visible }, paths per line. */
+  netSetGardenFiles: (garden, rules) => invoke("net_set_garden_files", { garden, rules }),
+  /** The built-in file view: [writable, hidden]. */
+  netFileDefaults: () => invoke("net_file_defaults"),
   /** How the layer is enforced here: { mode: namespace | landlock | none | unenforced, namespace_error, landlock_error, fallback_agreed }. */
   netMode: () => invoke("net_mode"),
   netAgreeFallback: (agree) => invoke("net_agree_fallback", { agree }),

@@ -457,4 +457,8 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .net-activity .chip.warn { color: var(--amber); }
 .net-prompt .net-builtin { margin: 8px 0; padding: 10px 12px; }
 .network .net-switch { font-weight: 600; }
+.network h4 { margin: 16px 0 4px; }
+.network .net-files { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.network .net-files-field { display: flex; flex-direction: column; gap: 4px; }
+.network .net-files textarea { width: 100%; font-size: 12px; font-family: var(--mono, monospace); }
 .net-prompt .net-builtin p { margin: 0 0 6px; }

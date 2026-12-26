@@ -35,6 +35,9 @@ jobs:
         run: npm run test:ui
       - name: Rust tests and lint
         working-directory: app/src-tauri
+        env:
+          # Ubuntu 22.04 allows user namespaces: the sandbox's namespace mode must be tested, not skipped.
+          CG_REQUIRE_SANDBOX: ${{ inputs.os == 'ubuntu-22.04' && 'namespace' || '' }}
         run: |
           cargo test
           cargo clippy --all-targets -- -D warnings

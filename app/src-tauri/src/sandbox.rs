@@ -17,6 +17,15 @@
 //!   sends (a connect without connect()) and io_uring. Its hole: a TCP
 //!   connection to *any* address on one of those port numbers is not stopped.
 //!
+//! Files (docs/sandbox-design.md, option A): the app passes the terminal's file view
+//! (fileview.rs). Namespace mode adds a mount namespace: everything read only, the
+//! writable paths mounted read-write on top, hidden folders covered by an empty
+//! read-only tmpfs and hidden files by /dev/null. The program has no capabilities
+//! after exec, and mounts copied into any namespace it makes are locked, so it cannot
+//! undo them. The Landlock fallback restricts writes the same way; it cannot hide
+//! paths or make a path inside a writable folder read only (Landlock only grants), so
+//! there reads stay open and the repos' hooks stay writable.
+//!
 //! Both are inherited by every child and cannot be lifted (no_new_privs).
 //! Anything that fails to apply ends the helper with an error instead of
 //! running the agent without the sandbox.
@@ -25,6 +34,9 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
+
+use crate::fileview::View;
 
 /// argv[1] of the helper.
 pub const FLAG: &str = "--cg-sandbox";
@@ -93,11 +105,16 @@ pub fn detect() -> Support {
 }
 
 /// The argv prefix that starts a program in `mode`, reaching only `ports` on
-/// the host's 127.0.0.1.
-pub fn wrap(mode: Mode, ports: &[u16]) -> Result<Vec<String>, String> {
+/// the host's 127.0.0.1 and, with a view, seeing the filesystem through it.
+pub fn wrap(mode: Mode, ports: &[u16], view: Option<&View>) -> Result<Vec<String>, String> {
     let exe = std::env::current_exe().map_err(|e| format!("network sandbox: {e}"))?;
     let ports: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
-    Ok(vec![exe.to_string_lossy().into(), FLAG.into(), mode.name().into(), ports.join(","), "--".into()])
+    let mut argv = vec![exe.to_string_lossy().into(), FLAG.into(), mode.name().into(), ports.join(",")];
+    if let Some(v) = view {
+        argv.extend(["--files".into(), v.encode()?]);
+    }
+    argv.push("--".into());
+    Ok(argv)
 }
 
 /// The helper's entry point, called first in main(): Some(exit code) when this
@@ -124,13 +141,21 @@ pub fn helper() -> Option<i32> {
     }
     let ports: Result<Vec<u16>, _> = args.get(3).map(|p| p.split(',').filter(|s| !s.is_empty()).map(str::parse).collect()).unwrap_or(Ok(vec![]));
     let Ok(ports) = ports else { return fail("bad port list".into()) };
-    if args.get(4).map(String::as_str) != Some("--") || args.len() < 6 {
+    let (view, rest) = match args.get(4).map(String::as_str) {
+        Some("--files") => match args.get(5).map(|s| View::decode(s)) {
+            Some(Ok(v)) => (Some(v), 6),
+            Some(Err(e)) => return fail(e),
+            None => return fail("no file view".into()),
+        },
+        _ => (None, 4),
+    };
+    if args.get(rest).map(String::as_str) != Some("--") || args.len() < rest + 2 {
         return fail("no program to run".into());
     }
-    let program = &args[5..];
+    let program = &args[rest + 1..];
     let applied = match mode {
-        Mode::Namespace => enter_namespace(&ports),
-        Mode::Landlock => landlock(&ports, true).and_then(|_| seccomp()),
+        Mode::Namespace => enter_namespace(&ports, view.as_ref()),
+        Mode::Landlock => landlock(&ports, true, view.as_ref()).and_then(|_| seccomp()),
     };
     if let Err(e) = applied {
         return fail(e);
@@ -144,6 +169,11 @@ fn probe(mode: Mode) -> Result<(), String> {
     match mode {
         Mode::Namespace => {
             unshare_net()?;
+            // The file view has to work too: everything read only, temp writable.
+            apply_view(&View { writable: vec![std::env::temp_dir()], ..Default::default() })?;
+            let probe = std::env::temp_dir().join(format!(".cg-probe-{}", std::process::id()));
+            std::fs::write(&probe, b"").map_err(|e| format!("writable folder in the file view: {e}"))?;
+            let _ = std::fs::remove_file(&probe);
             // Only loopback is left: the outside is unreachable.
             let s = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback in the namespace: {e}"))?;
             let port = s.local_addr().map_err(|e| e.to_string())?.port();
@@ -151,7 +181,7 @@ fn probe(mode: Mode) -> Result<(), String> {
             Ok(())
         }
         Mode::Landlock => {
-            landlock(&[], true)?;
+            landlock(&[], true, Some(&View { writable: vec![std::env::temp_dir()], ..Default::default() }))?;
             seccomp()?;
             // A UDP socket must now be refused.
             match std::net::UdpSocket::bind("127.0.0.1:0") {
@@ -170,7 +200,7 @@ fn write_file(path: &str, data: &str) -> Result<(), String> {
     std::fs::write(path, data).map_err(|e| format!("{path}: {e}"))
 }
 
-/// New user + network namespace with loopback up; uid/gid stay the same.
+/// New user, network and mount namespace with loopback up; uid/gid stay the same.
 fn unshare_net() -> Result<(), String> {
     unshare_inner().map_err(|e| {
         // Ubuntu ≥ 23.10 lets the unshare succeed but takes every capability in
@@ -185,7 +215,7 @@ fn unshare_net() -> Result<(), String> {
 
 fn unshare_inner() -> Result<(), String> {
     let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS) } != 0 {
         return Err(os_err("user namespace"));
     }
     write_file("/proc/self/setgroups", "deny")?;
@@ -216,7 +246,7 @@ fn unshare_inner() -> Result<(), String> {
 
 /// Namespace mode: fork the bridge (it stays on the host network), then move
 /// into the namespace, listen on the ports there and hand the listeners over.
-fn enter_namespace(ports: &[u16]) -> Result<(), String> {
+fn enter_namespace(ports: &[u16], view: Option<&View>) -> Result<(), String> {
     let mut pair = [0 as RawFd; 2];
     if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, pair.as_mut_ptr()) } != 0 {
         return Err(os_err("socketpair"));
@@ -233,6 +263,10 @@ fn enter_namespace(ports: &[u16]) -> Result<(), String> {
         },
     }
     unshare_net()?;
+    // Before ptrace_domain: a process in a Landlock domain may not mount.
+    if let Some(v) = view {
+        apply_view(v)?;
+    }
     ptrace_domain()?;
     let mut fds = Vec::new();
     for p in ports {
@@ -357,12 +391,140 @@ fn recv_fds(sock: RawFd, n: usize) -> Result<Vec<RawFd>, String> {
     }
 }
 
+// The new mount API (Linux 5.12); the numbers are the same on every architecture.
+const SYS_OPEN_TREE: libc::c_long = 428;
+const SYS_MOVE_MOUNT: libc::c_long = 429;
+const SYS_MOUNT_SETATTR: libc::c_long = 442;
+const OPEN_TREE_CLONE: u32 = 1;
+const AT_RECURSIVE: u32 = 0x8000;
+const MOVE_MOUNT_F_EMPTY_PATH: u32 = 4;
+const MOUNT_ATTR_RDONLY: u64 = 1;
+
+#[repr(C)]
+struct MountAttr {
+    attr_set: u64,
+    attr_clr: u64,
+    propagation: u64,
+    userns_fd: u64,
+}
+
+fn cpath(p: &Path) -> Result<std::ffi::CString, String> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| format!("{}: bad path", p.display()))
+}
+
+fn read_only(p: &Path, recursive: bool) -> Result<(), String> {
+    let c = cpath(p)?;
+    let attr = MountAttr { attr_set: MOUNT_ATTR_RDONLY, attr_clr: 0, propagation: 0, userns_fd: 0 };
+    let flags = if recursive { AT_RECURSIVE } else { 0 };
+    if unsafe { libc::syscall(SYS_MOUNT_SETATTR, libc::AT_FDCWD, c.as_ptr(), flags, &attr, std::mem::size_of::<MountAttr>()) } != 0 {
+        return Err(os_err(&format!("read-only {}", p.display())));
+    }
+    Ok(())
+}
+
+/// Mount the file view (see the module comment), in a fresh mount namespace while
+/// this process still holds its capabilities there.
+fn apply_view(view: &View) -> Result<(), String> {
+    unsafe {
+        if libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) != 0 {
+            return Err(os_err("private mounts"));
+        }
+    }
+    // Copies of the writable trees, taken while they are still writable.
+    // /proc and /dev/pts too: some programs write /proc/self, terminals open new ptys.
+    let extra: Vec<&Path> = ["/proc", "/dev/pts"].iter().map(Path::new).collect();
+    let mut clones: Vec<(&Path, RawFd, bool)> = vec![];
+    for (p, required) in view.writable.iter().map(|p| (p.as_path(), true)).chain(extra.into_iter().map(|p| (p, false))) {
+        let c = cpath(p)?;
+        let fd = unsafe { libc::syscall(SYS_OPEN_TREE, libc::AT_FDCWD, c.as_ptr(), OPEN_TREE_CLONE | libc::O_CLOEXEC as u32 | AT_RECURSIVE) };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            if !required || e.kind() == std::io::ErrorKind::NotFound {
+                continue;
+            }
+            return Err(format!("writable {}: {e}", p.display()));
+        }
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let dir = unsafe { libc::fstat(fd as RawFd, &mut st) } == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR;
+        clones.push((p, fd as RawFd, dir));
+    }
+    read_only(Path::new("/"), true)?;
+    let mut ops: Vec<(&Path, Option<(RawFd, bool)>)> = clones.iter().map(|(p, fd, dir)| (*p, Some((*fd, *dir)))).chain(view.hidden.iter().map(|p| (p.as_path(), None))).collect();
+    ops.sort_by_key(|(p, _)| p.components().count());
+    let mut covers = vec![];
+    for (p, op) in ops {
+        let c = cpath(p)?;
+        match op {
+            Some((fd, dir)) => {
+                // Beneath a hidden folder the mount point is gone: make it in the tmpfs.
+                if std::fs::symlink_metadata(p).is_err() {
+                    let made = if dir {
+                        std::fs::create_dir_all(p)
+                    } else {
+                        p.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::File::create(p).map(|_| ()))
+                    };
+                    made.map_err(|e| format!("mount point {}: {e}", p.display()))?;
+                }
+                let r = unsafe { libc::syscall(SYS_MOVE_MOUNT, fd, c"".as_ptr(), libc::AT_FDCWD, c.as_ptr(), MOVE_MOUNT_F_EMPTY_PATH) };
+                unsafe { libc::close(fd) };
+                if r != 0 {
+                    return Err(os_err(&format!("writable {}", p.display())));
+                }
+            }
+            None => {
+                let Ok(meta) = std::fs::symlink_metadata(p) else { continue };
+                let r = unsafe {
+                    if meta.is_dir() {
+                        libc::mount(c"tmpfs".as_ptr(), c.as_ptr(), c"tmpfs".as_ptr(), libc::MS_NOSUID | libc::MS_NODEV, c"size=1m,mode=755".as_ptr().cast())
+                    } else {
+                        libc::mount(c"/dev/null".as_ptr(), c.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null())
+                    }
+                };
+                if r != 0 {
+                    return Err(os_err(&format!("hide {}", p.display())));
+                }
+                if meta.is_dir() {
+                    covers.push(p);
+                }
+            }
+        }
+    }
+    // The covers stay writable until the mount points beneath them exist.
+    for p in covers {
+        read_only(p, false)?;
+    }
+    // Read only again inside writable folders (the repos' hooks and git config): a
+    // read-only bind of the path onto itself, which also cannot be renamed or removed.
+    for p in &view.readonly {
+        if std::fs::symlink_metadata(p).is_err() {
+            continue;
+        }
+        let c = cpath(p)?;
+        if unsafe { libc::mount(c.as_ptr(), c.as_ptr(), std::ptr::null(), libc::MS_BIND | libc::MS_REC, std::ptr::null()) } != 0 {
+            return Err(os_err(&format!("read-only {}", p.display())));
+        }
+        read_only(p, false)?;
+    }
+    // The working directory was looked up before the mounts: look it up again, so a
+    // garden folder opened as the cwd is the writable copy.
+    if let Ok(d) = std::env::current_dir() {
+        let _ = std::env::set_current_dir(d);
+    }
+    Ok(())
+}
+
 // Landlock (linux/landlock.h). The syscall numbers are the same on every architecture.
 const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
 const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
 const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
 const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
+const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 const LANDLOCK_RULE_NET_PORT: u32 = 2;
+/// Every write right of ABI 3 (write, truncate, make and remove entries, rename).
+const FS_WRITE: u64 = (1 << 1) | (0b111_1111_1111 << 4);
+/// The write rights a rule on a single file can hold.
+const FS_WRITE_FILE: u64 = (1 << 1) | (1 << 14);
 const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1;
 const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 2;
 
@@ -373,13 +535,20 @@ struct RulesetAttr {
 }
 
 #[repr(C, packed)]
+struct PathBeneathAttr {
+    allowed_access: u64,
+    parent_fd: i32,
+}
+
+#[repr(C, packed)]
 struct NetPortAttr {
     allowed_access: u64,
     port: u64,
 }
 
-/// TCP connect only to `ports`, and (with `no_bind`) no TCP bind. Needs Landlock ABI ≥ 4 (Linux 6.7).
-fn landlock(ports: &[u16], no_bind: bool) -> Result<(), String> {
+/// TCP connect only to `ports`, and (with `no_bind`) no TCP bind; with a view, writes
+/// only beneath its writable paths (and /dev, /proc). Needs Landlock ABI ≥ 4 (Linux 6.7).
+fn landlock(ports: &[u16], no_bind: bool, view: Option<&View>) -> Result<(), String> {
     unsafe {
         let abi = libc::syscall(SYS_LANDLOCK_CREATE_RULESET, std::ptr::null::<u8>(), 0usize, LANDLOCK_CREATE_RULESET_VERSION);
         if abi < 0 {
@@ -389,12 +558,29 @@ fn landlock(ports: &[u16], no_bind: bool) -> Result<(), String> {
             return Err(format!("Landlock ABI {abi} has no network rules (needs 4, Linux 6.7)"));
         }
         let handled = LANDLOCK_ACCESS_NET_CONNECT_TCP | if no_bind { LANDLOCK_ACCESS_NET_BIND_TCP } else { 0 };
-        let attr = RulesetAttr { handled_access_fs: 0, handled_access_net: handled };
+        let attr = RulesetAttr { handled_access_fs: if view.is_some() { FS_WRITE } else { 0 }, handled_access_net: handled };
         let fd = libc::syscall(SYS_LANDLOCK_CREATE_RULESET, &attr, std::mem::size_of::<RulesetAttr>(), 0u32);
         if fd < 0 {
             return Err(os_err("Landlock ruleset"));
         }
         let fd = fd as RawFd;
+        let writable = view.map(|v| v.writable.iter().map(|p| p.as_path()).chain([Path::new("/dev"), Path::new("/proc")]).collect::<Vec<_>>()).unwrap_or_default();
+        for p in writable {
+            let Ok(c) = cpath(p) else { continue };
+            let dir_fd = libc::open(c.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
+            if dir_fd < 0 {
+                continue;
+            }
+            let mut st: libc::stat = std::mem::zeroed();
+            let is_dir = libc::fstat(dir_fd, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR;
+            let rule = PathBeneathAttr { allowed_access: if is_dir { FS_WRITE } else { FS_WRITE_FILE }, parent_fd: dir_fd };
+            let r = libc::syscall(SYS_LANDLOCK_ADD_RULE, fd, LANDLOCK_RULE_PATH_BENEATH, &rule, 0u32);
+            libc::close(dir_fd);
+            if r != 0 {
+                libc::close(fd);
+                return Err(os_err(&format!("Landlock rule for {}", p.display())));
+            }
+        }
         for p in ports {
             let rule = NetPortAttr { allowed_access: LANDLOCK_ACCESS_NET_CONNECT_TCP, port: *p as u64 };
             if libc::syscall(SYS_LANDLOCK_ADD_RULE, fd, LANDLOCK_RULE_NET_PORT, &rule, 0u32) != 0 {
@@ -580,7 +766,10 @@ mod tests {
 
     #[test]
     fn wrap_names_mode_and_ports() {
-        let w = wrap(Mode::Landlock, &[123, 456]).unwrap();
+        let w = wrap(Mode::Landlock, &[123, 456], None).unwrap();
         assert_eq!(&w[1..], &[FLAG, "landlock", "123,456", "--"]);
+        let v = View { writable: vec!["/g".into()], hidden: vec!["/s".into()], readonly: vec![] };
+        let w = wrap(Mode::Namespace, &[1], Some(&v)).unwrap();
+        assert_eq!(&w[1..], &[FLAG, "namespace", "1", "--files", "w\t/g\nh\t/s\n", "--"]);
     }
 }
