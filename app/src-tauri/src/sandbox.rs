@@ -23,7 +23,8 @@
 //! read-only tmpfs and hidden files by /dev/null. The program has no capabilities
 //! after exec, and mounts copied into any namespace it makes are locked, so it cannot
 //! undo them. The Landlock fallback restricts writes the same way; it cannot hide
-//! paths (Landlock only grants), so there reads stay open.
+//! paths or make a path inside a writable folder read only (Landlock only grants), so
+//! there reads stay open and the repos' hooks stay writable.
 //!
 //! Both are inherited by every child and cannot be lifted (no_new_privs).
 //! Anything that fails to apply ends the helper with an error instead of
@@ -169,7 +170,7 @@ fn probe(mode: Mode) -> Result<(), String> {
         Mode::Namespace => {
             unshare_net()?;
             // The file view has to work too: everything read only, temp writable.
-            apply_view(&View { writable: vec![std::env::temp_dir()], hidden: vec![] })?;
+            apply_view(&View { writable: vec![std::env::temp_dir()], ..Default::default() })?;
             let probe = std::env::temp_dir().join(format!(".cg-probe-{}", std::process::id()));
             std::fs::write(&probe, b"").map_err(|e| format!("writable folder in the file view: {e}"))?;
             let _ = std::fs::remove_file(&probe);
@@ -180,7 +181,7 @@ fn probe(mode: Mode) -> Result<(), String> {
             Ok(())
         }
         Mode::Landlock => {
-            landlock(&[], true, Some(&View { writable: vec![std::env::temp_dir()], hidden: vec![] }))?;
+            landlock(&[], true, Some(&View { writable: vec![std::env::temp_dir()], ..Default::default() }))?;
             seccomp()?;
             // A UDP socket must now be refused.
             match std::net::UdpSocket::bind("127.0.0.1:0") {
@@ -493,6 +494,18 @@ fn apply_view(view: &View) -> Result<(), String> {
     for p in covers {
         read_only(p, false)?;
     }
+    // Read only again inside writable folders (the repos' hooks and git config): a
+    // read-only bind of the path onto itself, which also cannot be renamed or removed.
+    for p in &view.readonly {
+        if std::fs::symlink_metadata(p).is_err() {
+            continue;
+        }
+        let c = cpath(p)?;
+        if unsafe { libc::mount(c.as_ptr(), c.as_ptr(), std::ptr::null(), libc::MS_BIND | libc::MS_REC, std::ptr::null()) } != 0 {
+            return Err(os_err(&format!("read-only {}", p.display())));
+        }
+        read_only(p, false)?;
+    }
     // The working directory was looked up before the mounts: look it up again, so a
     // garden folder opened as the cwd is the writable copy.
     if let Ok(d) = std::env::current_dir() {
@@ -755,7 +768,7 @@ mod tests {
     fn wrap_names_mode_and_ports() {
         let w = wrap(Mode::Landlock, &[123, 456], None).unwrap();
         assert_eq!(&w[1..], &[FLAG, "landlock", "123,456", "--"]);
-        let v = View { writable: vec!["/g".into()], hidden: vec!["/s".into()] };
+        let v = View { writable: vec!["/g".into()], hidden: vec!["/s".into()], readonly: vec![] };
         let w = wrap(Mode::Namespace, &[1], Some(&v)).unwrap();
         assert_eq!(&w[1..], &[FLAG, "namespace", "1", "--files", "w\t/g\nh\t/s\n", "--"]);
     }

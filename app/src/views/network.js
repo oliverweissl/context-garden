@@ -16,7 +16,7 @@ export const SANDBOX_HELP = "Agent terminals of this garden run in an OS sandbox
   + "terminals started or resumed after the change; plain terminals are never sandboxed.";
 const FILES_HELP = "One full path per line (~/ for your home folder). The garden's folders, the agent's own login, "
   + "temp and the tool caches are always writable; everything else is read only. On Linux without namespace mode "
-  + "(the Landlock fallback) and on Windows hidden paths stay readable.";
+  + "(the Landlock fallback) and on Windows hidden paths stay readable. Each repo's git hooks and git config are read only to agents, so they can't plant code your own git would run.";
 const HELP = "One entry per line: a hostname (api.github.com), a domain with all its subdomains "
   + "(*.github.com) or an IP range in CIDR form (10.0.0.0/8, 2001:db8::/32). No URLs, paths or ports. "
   + "Deny lists win over allow lists.";

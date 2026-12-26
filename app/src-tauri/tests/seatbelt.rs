@@ -139,13 +139,18 @@ fn a_nested_sandbox_cannot_start() {
 #[test]
 fn the_file_view_limits_writes_and_hides_paths() {
     let t = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("cg-seatbelt-files-{}", std::process::id()));
-    for d in ["garden", "secret", "app/acct", "notes"] {
+    for d in ["garden/.git/hooks", "secret", "app/acct", "notes"] {
         std::fs::create_dir_all(t.join(d)).unwrap();
     }
     std::fs::write(t.join("secret/key"), "k").unwrap();
     std::fs::write(t.join("app/rules.json"), "r").unwrap();
     std::fs::write(t.join("notes/n"), "n").unwrap();
-    let view = fileview::View { writable: vec![t.join("garden"), t.join("app/acct")], hidden: vec![t.join("secret"), t.join("app")] };
+    std::fs::write(t.join("garden/.git/config"), "").unwrap();
+    let view = fileview::View {
+        writable: vec![t.join("garden"), t.join("app/acct")],
+        hidden: vec![t.join("secret"), t.join("app")],
+        readonly: vec![t.join("garden/.git/hooks"), t.join("garden/.git/config")],
+    };
     let wrap = seatbelt::wrap(&[], Some(&view));
     let script = r#"
 t() { if eval "$2" >/dev/null 2>&1; then echo "$1 ok"; else echo "$1 fail"; fi; }
@@ -157,14 +162,17 @@ t secret_read 'cat secret/key'
 t app_read 'cat app/rules.json'
 t devnull 'echo x > /dev/null'
 t open 'open -a Terminal /bin/ls'
+t hook_write 'echo x > garden/.git/hooks/pre-commit'
+t git_config_write 'echo x >> garden/.git/config'
+t git_dir_write 'echo x > garden/.git/HEAD2'
 "#;
     let out = Command::new(&wrap[0]).args(&wrap[1..]).args(["/bin/sh", "-c", script]).current_dir(&t).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    for name in ["garden_write", "account_write", "notes_read", "devnull"] {
+    for name in ["garden_write", "account_write", "notes_read", "devnull", "git_dir_write"] {
         assert_eq!(result(&text, name), "ok", "{name}: {text}");
     }
-    for name in ["notes_write", "secret_read", "app_read", "open"] {
+    for name in ["notes_write", "secret_read", "app_read", "open", "hook_write", "git_config_write"] {
         assert_eq!(result(&text, name), "fail", "{name}: {text}");
     }
     let _ = std::fs::remove_dir_all(&t);

@@ -11,7 +11,7 @@
 //!   are not resolved (or tunnelled out over DNS) outside the proxy.
 //! - Files (docs/sandbox-design.md, option A), with a view (fileview.rs): writes
 //!   only to its writable paths and /dev; its hidden paths can be neither read nor
-//!   written. Deeper paths come later, and in Seatbelt the last matching rule wins.
+//!   written; the repos' hooks and git config are read only. Deeper paths come later, and in Seatbelt the last matching rule wins.
 //! - No Launch Services opens and no Apple events: `open` or AppleScript would start
 //!   programs (a terminal, a script) outside the sandbox.
 //! - Sandboxes cannot be nested: a program inside that starts its own
@@ -45,8 +45,12 @@ pub fn profile(ports: &[u16], view: Option<&crate::fileview::View>) -> String {
     }
     if let Some(v) = view {
         p.push_str("(deny lsopen)\n(deny appleevent-send)\n(deny file-write* (subpath \"/\"))\n(allow file-write* (subpath \"/dev\"))\n");
-        for (path, writable) in v.ordered() {
-            let rule = if writable { "allow file-read* file-write*" } else { "deny file-read* file-write*" };
+        for (path, rule) in v.ordered() {
+            let rule = match rule {
+                crate::fileview::Rule::Writable => "allow file-read* file-write*",
+                crate::fileview::Rule::Hidden => "deny file-read* file-write*",
+                crate::fileview::Rule::ReadOnly => "deny file-write*",
+            };
             p.push_str(&format!("({rule} (subpath {}))\n", quote(path)));
         }
     }
@@ -62,7 +66,7 @@ pub fn wrap(ports: &[u16], view: Option<&crate::fileview::View>) -> Vec<String> 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn probe() -> Result<(), String> {
     let out = std::process::Command::new(SANDBOX_EXEC)
-        .args(["-p", &profile(&[], Some(&crate::fileview::View { writable: vec![std::env::temp_dir()], hidden: vec![] })), "/usr/bin/true"])
+        .args(["-p", &profile(&[], Some(&crate::fileview::View { writable: vec![std::env::temp_dir()], ..Default::default() })), "/usr/bin/true"])
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("{SANDBOX_EXEC}: {e}"))?;
@@ -96,12 +100,13 @@ mod tests {
     #[test]
     fn file_rules_deny_writes_then_allow_and_hide_deeper_paths_later() {
         use crate::fileview::View;
-        let v = View { writable: vec!["/u/garden".into(), "/u/app/acct".into()], hidden: vec!["/u/app".into(), "/u/my \"keys\"".into()] };
+        let v = View { writable: vec!["/u/garden".into(), "/u/app/acct".into()], hidden: vec!["/u/app".into(), "/u/my \"keys\"".into()], readonly: vec!["/u/garden/r/.git/hooks".into()] };
         let p = profile(&[1], Some(&v));
         let at = |s: &str| p.find(s).unwrap_or_else(|| panic!("{s} missing in {p}"));
         assert!(at("(deny file-write* (subpath \"/\"))") < at("(allow file-read* file-write* (subpath \"/u/garden\"))"));
         assert!(at("(deny file-read* file-write* (subpath \"/u/app\"))") < at("(allow file-read* file-write* (subpath \"/u/app/acct\"))"));
         assert!(p.contains("(subpath \"/u/my \\\"keys\\\"\")"), "{p}");
+        assert!(at("(allow file-read* file-write* (subpath \"/u/garden\"))") < at("(deny file-write* (subpath \"/u/garden/r/.git/hooks\"))"));
         assert!(p.contains("(deny lsopen)") && p.contains("(deny appleevent-send)"));
     }
 }

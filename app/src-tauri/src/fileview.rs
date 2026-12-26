@@ -6,6 +6,9 @@
 //! - **hidden**: the app's data, other accounts' logins, credentials, the session's
 //!   runtime sockets (D-Bus, systemd, Wayland, the SSH agent) and X11, so nothing inside
 //!   can change the sandbox's rules or start programs outside it;
+//! - **read only inside writable folders**: each repo's `.git/hooks` and `.git/config`,
+//!   so an agent cannot plant a hook (or point `core.hooksPath` at one) that the user's
+//!   own git would run later, outside the sandbox;
 //! - everything else: read only.
 //!
 //! A path in both lists is writable; a writable path beneath a hidden one stays reachable
@@ -17,6 +20,8 @@ use std::path::{Path, PathBuf};
 pub struct View {
     pub writable: Vec<PathBuf>,
     pub hidden: Vec<PathBuf>,
+    /// Read only again beneath a writable path.
+    pub readonly: Vec<PathBuf>,
 }
 
 /// Tool caches and agent state in the home folder, writable by default.
@@ -107,6 +112,8 @@ pub struct Inputs {
     pub extra_hidden: Vec<PathBuf>,
     /// Default hidden paths the garden shows anyway (a path and what is beneath it).
     pub visible: Vec<PathBuf>,
+    /// Read only beneath the writable paths (the repos' hooks and git config).
+    pub readonly: Vec<PathBuf>,
 }
 
 /// The built-in lists as shown in Settings (home folder as ~).
@@ -157,13 +164,14 @@ impl View {
         };
         let writable = clean(writable);
         let hidden = clean(hidden).into_iter().filter(|p| !writable.contains(p)).collect();
-        View { writable, hidden }
+        let readonly = clean(i.readonly.clone()).into_iter().filter(|p| writable.iter().any(|w| p.starts_with(w) && p != w)).collect();
+        View { writable, hidden, readonly }
     }
 
     /// One argument for the sandbox helper: a line per path, "w\t" or "h\t" first.
     pub fn encode(&self) -> Result<String, String> {
         let mut out = String::new();
-        for (tag, list) in [("w", &self.writable), ("h", &self.hidden)] {
+        for (tag, list) in [("w", &self.writable), ("h", &self.hidden), ("r", &self.readonly)] {
             for p in list {
                 let s = p.to_str().ok_or_else(|| format!("{}: not UTF-8", p.display()))?;
                 if s.contains('\n') {
@@ -181,6 +189,7 @@ impl View {
             match line.split_once('\t') {
                 Some(("w", p)) => v.writable.push(p.into()),
                 Some(("h", p)) => v.hidden.push(p.into()),
+                Some(("r", p)) => v.readonly.push(p.into()),
                 _ => return Err(format!("bad file view line {line:?}")),
             }
         }
@@ -189,11 +198,38 @@ impl View {
 
     /// Every rule in the order to apply it: shallower paths first, so a deeper rule
     /// (a hidden folder in a writable one, or the reverse) ends up on top.
-    pub fn ordered(&self) -> Vec<(&Path, bool)> {
-        let mut all: Vec<(&Path, bool)> = self.writable.iter().map(|p| (p.as_path(), true)).chain(self.hidden.iter().map(|p| (p.as_path(), false))).collect();
+    pub fn ordered(&self) -> Vec<(&Path, Rule)> {
+        let mut all: Vec<(&Path, Rule)> = self.writable.iter().map(|p| (p.as_path(), Rule::Writable))
+            .chain(self.hidden.iter().map(|p| (p.as_path(), Rule::Hidden)))
+            .chain(self.readonly.iter().map(|p| (p.as_path(), Rule::ReadOnly)))
+            .collect();
         all.sort_by_key(|(p, _)| p.components().count());
         all
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    Writable,
+    Hidden,
+    ReadOnly,
+}
+
+/// The paths git runs code from for the repos in `folders` (`.git/hooks`, which is
+/// created when missing so an agent cannot create it, and `.git/config`).
+pub fn git_guards(folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for f in folders {
+        let git = f.join(".git");
+        if !git.is_dir() {
+            continue;
+        }
+        let hooks = git.join("hooks");
+        let _ = std::fs::create_dir_all(&hooks);
+        out.push(hooks);
+        out.push(git.join("config"));
+    }
+    out
 }
 
 /// Paths a user typed: one per line, ~ for the home folder, absolute only.
@@ -271,6 +307,7 @@ mod tests {
         assert!(!v.hidden.iter().chain(&v.writable).any(|p| p.ends_with(".codex") || p.ends_with("notes")));
         // The account dir inside the hidden app dir is applied after it.
         let order: Vec<_> = v.ordered().into_iter().map(|(p, _)| p.to_path_buf()).collect();
+        assert!(v.readonly.is_empty());
         let pos = |s: &str| order.iter().position(|p| *p == h.join(s)).unwrap();
         assert!(pos("app") < pos("app/profiles/claude-a"));
     }
@@ -292,10 +329,27 @@ mod tests {
 
     #[test]
     fn the_view_round_trips_and_refuses_line_breaks() {
-        let v = View { writable: vec!["/a b".into(), "/c".into()], hidden: vec!["/d\te".into()] };
+        let v = View { writable: vec!["/a b".into(), "/c".into()], hidden: vec!["/d\te".into()], readonly: vec!["/c/.git/hooks".into()] };
         assert_eq!(View::decode(&v.encode().unwrap()).unwrap(), v);
-        assert!(View { writable: vec!["/a\nb".into()], hidden: vec![] }.encode().is_err());
+        assert!(View { writable: vec!["/a\nb".into()], ..Default::default() }.encode().is_err());
         assert!(View::decode("x\t/a").is_err());
+    }
+
+    #[test]
+    fn the_repos_hooks_and_git_config_are_read_only_inside_the_writable_garden() {
+        let (_t, mut i) = tree();
+        let repo = i.home.join("garden/repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/config"), "").unwrap();
+        i.readonly = git_guards(&[repo.clone(), i.home.join("notes")]);
+        assert!(repo.join(".git/hooks").is_dir(), "made so an agent cannot make it");
+        i.readonly.push(i.home.join("notes/x"));
+        let v = View::build(&i);
+        let r = std::fs::canonicalize(&repo).unwrap();
+        assert_eq!(v.readonly, [r.join(".git/hooks"), r.join(".git/config")], "only beneath writable paths");
+        let order = v.ordered();
+        let pos = |p: &Path| order.iter().position(|(q, _)| *q == p).unwrap();
+        assert!(pos(&std::fs::canonicalize(i.home.join("garden")).unwrap()) < pos(&r.join(".git/hooks")));
     }
 
     #[test]

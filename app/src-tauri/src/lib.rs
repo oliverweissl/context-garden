@@ -1286,7 +1286,9 @@ fn file_view(store: &Store, g: &Garden, cwd: &str, agent: Option<&str>, account:
     let mut others: Vec<PathBuf> = store.profiles()?.iter().map(|p| expand_tilde(&p.dir)).collect();
     others.extend([accounts::config_dir("claude", None), accounts::config_dir("codex", None), home.join(".claude.json")]);
     others.retain(|p| !agent_paths.contains(p));
+    let readonly = fileview::git_guards(&folders);
     Ok(fileview::View::build(&fileview::Inputs {
+        readonly,
         app_dir: store.dir.clone(),
         folders,
         agent: agent_paths,

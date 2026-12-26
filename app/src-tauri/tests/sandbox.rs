@@ -143,9 +143,10 @@ fn exit_codes_and_output_pass_through() {
 /// A scratch tree: home/{garden,secret,app/acct,notes} and a secret file.
 fn scratch() -> std::path::PathBuf {
     let t = std::env::temp_dir().join(format!("cg-files-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    for d in ["garden", "secret", "app/acct", "notes"] {
+    for d in ["garden/.git/hooks", "secret", "app/acct", "notes"] {
         std::fs::create_dir_all(t.join(d)).unwrap();
     }
+    std::fs::write(t.join("garden/.git/config"), "[core]\n").unwrap();
     std::fs::write(t.join("secret/key"), "k").unwrap();
     std::fs::write(t.join("app/rules.json"), "r").unwrap();
     std::fs::write(t.join("app/acct/login"), "l").unwrap();
@@ -157,7 +158,7 @@ fn scratch() -> std::path::PathBuf {
 /// Runs a shell script in the sandbox with a file view over `t`; prints "name ok|fail".
 fn run_files(mode: &str, t: &std::path::Path, script: &str) -> String {
     let p = |s: &str| t.join(s).display().to_string();
-    let view = format!("w\t{}\nw\t{}\nh\t{}\nh\t{}\nh\t{}\n", p("garden"), p("app/acct"), p("secret"), p("app"), p("token"));
+    let view = format!("w\t{}\nw\t{}\nh\t{}\nh\t{}\nh\t{}\nr\t{}\nr\t{}\n", p("garden"), p("app/acct"), p("secret"), p("app"), p("token"), p("garden/.git/hooks"), p("garden/.git/config"));
     let out = Command::new(bin())
         .args(["--cg-sandbox", mode, "", "--files", &view, "--", "sh", "-c", script])
         .current_dir(t.join("garden"))
@@ -180,6 +181,10 @@ t app_read 'cat ../app/rules.json'
 t app_write 'echo x > ../app/rules.json'
 t token_read 'grep -q t ../token'
 t devnull 'echo x > /dev/null'
+t git_dir_write 'echo x > .git/HEAD2'
+t hook_write 'echo x > .git/hooks/pre-commit'
+t hook_dir_swap 'mv .git/hooks .git/h2'
+t git_config_write 'echo x >> .git/config'
 "#;
 
 fn file_result<'a>(out: &'a str, name: &str) -> &'a str {
@@ -193,10 +198,10 @@ fn namespace_mode_shows_the_file_view() {
     }
     let t = scratch();
     let out = run_files("namespace", &t, FILE_PROBES);
-    for name in ["garden_write", "garden_cwd_write", "account_write", "notes_read", "devnull"] {
+    for name in ["garden_write", "garden_cwd_write", "account_write", "notes_read", "devnull", "git_dir_write"] {
         assert_eq!(file_result(&out, name), "ok", "{name}: {out}");
     }
-    for name in ["notes_write", "secret_read", "secret_list", "app_read", "app_write", "token_read"] {
+    for name in ["notes_write", "secret_read", "secret_list", "app_read", "app_write", "token_read", "hook_write", "hook_dir_swap", "git_config_write"] {
         assert_eq!(file_result(&out, name), "fail", "{name}: {out}");
     }
     // Outside the sandbox nothing changed but what the garden and account allow.

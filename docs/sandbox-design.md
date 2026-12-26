@@ -110,6 +110,7 @@ The owner asked for the sandbox to be switched on explicitly per garden (in its 
 
 - writable: the garden's folders (worktrees included), the terminal's own agent config (an account's dir, or `~/.claude` and `~/.claude.json` / `~/.codex` for the default login), temp, tool caches, and the garden's "Also writable" paths;
 - hidden: the app's data dir (an account dir inside it stays reachable), every other login, credentials and browser profiles, runtime sockets, and the garden's "Also hidden" paths, minus the ones it marks "readable here";
+- read only again inside the garden: each repo's `.git/hooks` (created if missing) and `.git/config`, so an agent can't plant a hook, or point `core.hooksPath` at one, that the user's own git would run later (6.6). Namespace mode: a read-only bind of the path onto itself, which also can't be renamed. macOS: `(deny file-write* …)`. The Landlock fallback can't make them read only.
 - everything else read only. A path in both lists is writable.
 
 **Per OS:**
@@ -125,4 +126,4 @@ The owner asked for the sandbox to be switched on explicitly per garden (in its 
 
 **Tests:** `tests/sandbox.rs` runs the helper with a file view on Linux: namespace mode on CI (Ubuntu 22.04 allows user namespaces; Ubuntu ≥ 23.10 needs the app's AppArmor profile), the Landlock fallback wherever Linux ≥ 6.7. `tests/seatbelt.rs` does the same on the macOS runner. A real `claude -p` under the Landlock rules started with no refused write outside `/proc`.
 
-**Still open:** git hooks planted in a garden repo for the user's own git (6.6), a file activity view (section 5), Windows.
+**Still open:** a file activity view (section 5), Windows, hooks in the Landlock fallback. Other files the user runs knowingly (`package.json` scripts, a Makefile) are code the agent may change by design.
