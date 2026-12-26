@@ -293,10 +293,50 @@ export async function renderGarden(app, id) {
         }, "Remove garden"))) },
   ]);
 
+  // The name, with ✎ to change it in place: Enter or leaving the field saves, Esc cancels.
+  // Only the name changes; the garden's id, folder and terminals stay as they are.
+  const titleRow = h("div", { class: "title-row" });
+  function showTitle() {
+    titleRow.replaceChildren(
+      h("h1", { class: "title" }, garden.name),
+      h("button", { class: "icon rename", title: "Rename garden", "aria-label": "Rename garden", onclick: editTitle }, "✎"));
+  }
+  function editTitle() {
+    const input = h("input", { type: "text", class: "title-input", value: garden.name, maxlength: 80, "aria-label": "Garden name" });
+    let busy = false; // saving or closed: removing the field fires blur again
+    const close = () => { busy = true; showTitle(); };
+    const save = async () => {
+      if (busy) return;
+      const name = input.value.trim();
+      if (!name || name === garden.name) return close();
+      busy = true;
+      try {
+        await api.rename(id, name);
+        garden.name = name;
+        // The user may have left this page while it was saving.
+        if (titleRow.isConnected) setCrumbs(h("span", {}, name));
+        close();
+      } catch (e) {
+        toast(errText(e), "error");
+        busy = false;
+      }
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter") save();
+      if (e.key === "Escape") close();
+    });
+    input.addEventListener("blur", save);
+    titleRow.replaceChildren(input);
+    input.focus();
+    input.select();
+  }
+  showTitle();
+
   const head = h("div", { class: "garden-head" },
     gardenArt(garden.id, garden.repos.length),
     h("div", {},
-      h("h1", { class: "title" }, garden.name),
+      titleRow,
       h("div", { class: "faint small mono" }, garden.root)),
     dots,
     h("span", { class: "grow" }),

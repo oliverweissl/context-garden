@@ -61,6 +61,11 @@ const handlers = {
     emit("garden-ready", id);
     return g;
   },
+  rename_garden: ({ id, name }) => {
+    if (!name.trim()) throw "name cannot be empty";
+    gardens.find((g) => g.id === id).name = name.trim();
+    return null;
+  },
   forget_missing_repos: ({ id }) => gardens.find((g) => g.id === id),
   resync_groups: ({ id }) => {
     const g = gardens.find((x) => x.id === id);
