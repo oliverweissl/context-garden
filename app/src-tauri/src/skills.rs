@@ -253,6 +253,8 @@ mod tests {
             terminals: Vec::new(),
             plugins: Vec::new(),
             links: Vec::new(),
+            defaults: Vec::new(),
+            fresh_defaults: false,
         };
         let errors = apply(&garden, &preset_modes("platform"));
         assert_eq!(errors.len(), 1, "{errors:?}");

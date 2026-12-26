@@ -202,6 +202,8 @@ fn create_garden(
             terminals: Vec::new(),
             plugins: Vec::new(),
             links: Vec::new(),
+            defaults: Vec::new(),
+            fresh_defaults: false,
         };
         all.push(g.clone());
         Ok(g)
@@ -757,26 +759,28 @@ fn claude_first_prompt(config_dir: &Path, session: &str) -> Option<String> {
 #[tauri::command]
 fn terminal_previews(store: State<Store>, id: String) -> Result<BTreeMap<String, String>, String> {
     let profiles = store.profiles()?;
-    let default_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".claude"));
     Ok(store
         .garden(&id)?
         .terminals
         .iter()
         .filter_map(|t| {
             let session = t.session.as_deref().filter(|s| valid_session(s))?;
-            let dir = match t.profile.as_deref() {
-                Some(pid) => {
-                    let p = profiles.iter().find(|p| p.id == pid && p.agent == "claude")?;
-                    expand_tilde(&p.dir)
-                }
-                None if t.agent.as_deref() == Some("claude") => default_dir.clone(),
-                None => return None,
-            };
-            Some((t.key.clone(), claude_first_prompt(&dir, session)?))
+            Some((t.key.clone(), claude_first_prompt(&claude_dir(t, &profiles)?, session)?))
         })
         .collect())
+}
+
+/// Config dir of a saved Claude terminal; None for other agents and removed accounts.
+fn claude_dir(t: &SavedTerminal, profiles: &[Profile]) -> Option<std::path::PathBuf> {
+    match t.profile.as_deref() {
+        Some(pid) => profiles.iter().find(|p| p.id == pid && p.agent == "claude").map(|p| expand_tilde(&p.dir)),
+        None if t.agent.as_deref() == Some("claude") => Some(
+            std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| home_dir().join(".claude")),
+        ),
+        None => None,
+    }
 }
 
 /// One argument for the shell that runs agents (`sh -lc` / `powershell -Command`),
@@ -1415,6 +1419,77 @@ fn save_terminals(store: State<Store>, id: String, mut terminals: Vec<SavedTermi
     })
 }
 
+/// Gardens opened since the app started: defaults spawn once, not again per window.
+#[derive(Default)]
+struct Entered(Mutex<HashSet<String>>);
+
+#[derive(Serialize)]
+struct Entry {
+    /// Saved terminals to offer for resuming.
+    terminals: Vec<SavedTerminal>,
+    /// Defaults to spawn now, each with a new conversation.
+    fresh: Vec<SavedTerminal>,
+    /// The garden's defaults and whether they spawn fresh, as stored now.
+    defaults: Vec<SavedTerminal>,
+    fresh_defaults: bool,
+}
+
+/// A window opens a garden's terminal area for the first time.
+#[tauri::command]
+async fn enter_garden(store: State<'_, Store>, entered: State<'_, Entered>, id: String) -> Result<Entry, String> {
+    if !entered.0.lock().unwrap().insert(id.clone()) {
+        let g = store.garden(&id)?;
+        return Ok(Entry { terminals: g.terminals, fresh: vec![], defaults: g.defaults, fresh_defaults: g.fresh_defaults });
+    }
+    let profiles = store.profiles()?;
+    // A Claude terminal nobody typed in has nothing to resume; others cannot be told apart.
+    let used = |t: &SavedTerminal| match (claude_dir(t, &profiles), t.session.as_deref()) {
+        (Some(dir), Some(session)) => claude_session_exists(&dir, session),
+        _ => true,
+    };
+    let (g, fresh, replaced) = store.update_garden(&id, |g| {
+        let (fresh, replaced) = g.start_fresh(used);
+        Ok((g.clone(), fresh, replaced))
+    })?;
+    // As when closing them by hand: their worktrees go unless they hold work.
+    for t in &replaced {
+        let Some(path) = t.worktree.as_deref().map(Path::new) else { continue };
+        if worktrees::owned(Path::new(&g.root), path) && g.repos.iter().any(|r| r.path == t.cwd) {
+            if let Err(e) = worktrees::release(Path::new(&t.cwd), path) {
+                eprintln!("worktree {}: {e}", path.display());
+            }
+        }
+    }
+    Ok(Entry { terminals: g.terminals, fresh, defaults: g.defaults, fresh_defaults: g.fresh_defaults })
+}
+
+#[tauri::command]
+fn set_fresh_defaults(store: State<Store>, id: String, on: bool) -> Result<(), String> {
+    store.update_garden(&id, |g| {
+        g.fresh_defaults = on;
+        Ok(())
+    })
+}
+
+/// Add a terminal to the garden's defaults: how to launch it, never its conversation.
+#[tauri::command]
+fn save_default(store: State<Store>, id: String, terminal: SavedTerminal) -> Result<Vec<SavedTerminal>, String> {
+    let d = SavedTerminal { session: None, worktree: None, preset: None, open: false, ..terminal };
+    store.update_garden(&id, |g| {
+        g.defaults.retain(|x| x.key != d.key);
+        g.defaults.push(d);
+        Ok(g.defaults.clone())
+    })
+}
+
+#[tauri::command]
+fn remove_default(store: State<Store>, id: String, key: String) -> Result<Vec<SavedTerminal>, String> {
+    store.update_garden(&id, |g| {
+        g.defaults.retain(|x| x.key != key);
+        Ok(g.defaults.clone())
+    })
+}
+
 /// Terminal that runs an account's agent login (browser sign-in) in its config dir.
 #[tauri::command]
 fn profile_login(
@@ -1611,6 +1686,7 @@ pub fn run() {
         .manage(Control::default())
         .manage(Cloning::default())
         .manage(worktrees::Session::default())
+        .manage(Entered::default())
         .invoke_handler(tauri::generate_handler![
             add_garden_plugins,
             new_window,
@@ -1657,6 +1733,10 @@ pub fn run() {
             remove_profile,
             terminal_spawn,
             save_terminals,
+            enter_garden,
+            set_fresh_defaults,
+            save_default,
+            remove_default,
             terminal_write,
             terminal_resize,
             terminal_ack,

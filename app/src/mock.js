@@ -20,6 +20,11 @@ const gardens = [
     id: "solo-tool", name: "solo-tool", root: "/Users/me/gardens/solo-tool", layout: "flat", protocol: "ssh",
     repo_inputs: ["~/code/tool"], group_inputs: [],
     repos: [{ name: "tool", path: "/Users/me/code/tool", status: "local" }], skills: {}, created_at: 0,
+    fresh_defaults: true,
+    defaults: [{ key: "d1", title: "Reviewer", cwd: "/Users/me/gardens/solo-tool", cwd_label: "garden root", agent: "claude", flags: ["--model", "opus"] }],
+    terminals: [
+      { key: "old", title: "Reviewer", cwd: "/Users/me/gardens/solo-tool", cwd_label: "garden root", agent: "claude", session: "1f8e2c1a-1b2c-4d5e-8f90-123456789abc", preset: "d1", open: true, used_at: 0 },
+    ],
   },
 ];
 
@@ -43,6 +48,21 @@ const MOCK_AGENT = [
 
 const handlers = {
   terminal_previews: () => ({}),
+  enter_garden: ({ id }) => {
+    const g = gardens.find((x) => x.id === id);
+    const fresh = g.fresh_defaults ? g.defaults || [] : [];
+    const terminals = (g.terminals || []).map((t) => (fresh.some((d) => d.key === t.preset) ? { ...t, open: false } : t));
+    return { terminals, fresh, defaults: g.defaults || [], fresh_defaults: !!g.fresh_defaults };
+  },
+  set_fresh_defaults: ({ id, on }) => { gardens.find((g) => g.id === id).fresh_defaults = on; },
+  save_default: ({ id, terminal }) => {
+    const g = gardens.find((x) => x.id === id);
+    return (g.defaults = [...(g.defaults || []), { ...terminal, session: null, worktree: null, preset: null }]);
+  },
+  remove_default: ({ id, key }) => {
+    const g = gardens.find((x) => x.id === id);
+    return (g.defaults = g.defaults.filter((d) => d.key !== key));
+  },
   default_root: () => "/Users/me/gardens",
   list_gardens: () => gardens,
   get_garden: ({ id }) => gardens.find((g) => g.id === id),
@@ -116,7 +136,9 @@ const handlers = {
   ],
   update_account_plugin: () => null,
   terminal_locations: ({ panes }) => Object.fromEntries(panes.map((p) => [p.key, "ledger"])),
-  terminal_spawn: ({ onEvent, agent, profile }) => {
+  terminal_spawn: ({ onEvent, ...args }) => {
+    const { agent, profile } = args;
+    spawned.push(args);
     // Agents print steps for the user, so the checklist chip shows up (checklist.js).
     const text = agent || profile ? MOCK_AGENT : "mock terminal $ ";
     const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(text)));
@@ -159,6 +181,9 @@ export async function mockListen(name, cb) {
 }
 
 let mockLinks = [];
+/** Every terminal_spawn, for the UI suite. */
+const spawned = [];
+if (typeof window !== "undefined") window.cgMockSpawned = spawned;
 let mockNet = { enabled: false, gardens: {}, lists: [{ id: "agent-endpoints", name: "Agent endpoints", kind: "allow", builtin: true, entries: ["api.anthropic.com", "chatgpt.com"] }] };
 
 export function mockInvoke(cmd, args) {

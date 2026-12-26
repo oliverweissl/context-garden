@@ -68,6 +68,37 @@ pub struct Garden {
     /// Who manages whom among the garden's agent terminals (by terminal key).
     #[serde(default)]
     pub links: Vec<Link>,
+    /// Terminals to spawn with a new conversation (`key` identifies the default,
+    /// not a running terminal).
+    #[serde(default)]
+    pub defaults: Vec<SavedTerminal>,
+    /// Spawn `defaults` when the garden is first opened in an app run.
+    #[serde(default)]
+    pub fresh_defaults: bool,
+}
+
+impl Garden {
+    /// First opening in an app run: the defaults to spawn fresh, none when that is off.
+    /// Their terminals from last time are no longer "open last time"; those with a
+    /// conversation stay resumable as closed ones, the rest are dropped. The second
+    /// list is what was replaced, so its worktrees can be released.
+    pub fn start_fresh(&mut self, used: impl Fn(&SavedTerminal) -> bool) -> (Vec<SavedTerminal>, Vec<SavedTerminal>) {
+        if !self.fresh_defaults || self.defaults.is_empty() {
+            return (vec![], vec![]);
+        }
+        let mut replaced = vec![];
+        for mut t in std::mem::take(&mut self.terminals) {
+            let old = t.open && t.preset.as_ref().is_some_and(|p| self.defaults.iter().any(|d| &d.key == p));
+            if old {
+                t.open = false;
+                replaced.push(t.clone());
+            }
+            if !old || used(&t) {
+                self.terminals.push(t);
+            }
+        }
+        (self.defaults.clone(), replaced)
+    }
 }
 
 /// `manager` may prompt and read `worker`; `worker` may report back to `manager`.
@@ -110,6 +141,9 @@ pub struct SavedTerminal {
     /// Agent worktree the pane works in (under `<garden>/.worktrees`), if any.
     #[serde(default)]
     pub worktree: Option<String>,
+    /// Key of the garden default this terminal is, if any.
+    #[serde(default)]
+    pub preset: Option<String>,
     /// Still open when the app last saw it.
     #[serde(default)]
     pub open: bool,
@@ -277,5 +311,44 @@ impl Store {
         let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
         atomic_write(&self.profiles_path(), &(text + "\n"))?;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn garden(fresh: bool) -> Garden {
+        // An older file without the new fields still loads.
+        let mut g: Garden = serde_json::from_value(serde_json::json!({
+            "id": "g", "name": "g", "root": "/g", "layout": "flat", "protocol": "ssh", "repos": [], "created_at": 0,
+            "terminals": [
+                { "key": "used", "title": "A", "cwd": "/g", "preset": "d", "open": true },
+                { "key": "unused", "title": "A", "cwd": "/g", "preset": "d", "open": true },
+                { "key": "other", "title": "B", "cwd": "/g", "open": true },
+            ],
+        }))
+        .unwrap();
+        assert!(!g.fresh_defaults && g.defaults.is_empty());
+        g.fresh_defaults = fresh;
+        g.defaults = vec![serde_json::from_value(serde_json::json!({ "key": "d", "title": "A", "cwd": "/g" })).unwrap()];
+        g
+    }
+
+    #[test]
+    fn fresh_defaults_replace_their_old_terminals_and_leave_the_rest() {
+        let mut g = garden(true);
+        let (fresh, replaced) = g.start_fresh(|t| t.key != "unused");
+        assert_eq!(fresh.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["d"]);
+        assert_eq!(replaced.len(), 2);
+        let left: Vec<_> = g.terminals.iter().map(|t| (t.key.as_str(), t.open)).collect();
+        assert_eq!(left, [("used", false), ("other", true)]);
+    }
+
+    #[test]
+    fn nothing_changes_while_fresh_defaults_are_off() {
+        let mut g = garden(false);
+        assert!(g.start_fresh(|_| false).0.is_empty());
+        assert!(g.terminals.len() == 3 && g.terminals.iter().all(|t| t.open));
     }
 }

@@ -227,3 +227,53 @@ ui("a garden can start empty: no sources, the button plants it", async () => {
   await page.$eval("textarea", (e) => { e.value = ""; e.dispatchEvent(new Event("input")); });
   assert.match(await text("#app .btn.primary"), /Plant empty garden/);
 });
+
+ui("a garden with fresh defaults spawns them without history and does not offer the old ones", async () => {
+  await open("#/garden/solo-tool");
+  await page.waitForSelector(".pane");
+  await wait(300);
+  assert.equal((await page.$$(".pane")).length, 1);
+  assert.match(await text(".default-chip"), /★ Default/);
+  const [spawned] = await page.evaluate(() => window.cgMockSpawned);
+  assert.equal(spawned.resume, false);
+  assert.ok(spawned.session && !spawned.session.startsWith("1f8e2c1a") && spawned.key !== "old", "a new conversation");
+  assert.deepEqual(spawned.flags, ["--model", "opus"]);
+  assert.equal(await page.$eval(".resume-bar", (e) => e.hidden), true);
+  assert.match(await text(".resume-pick"), /Recent \(1\)/);
+  // Coming back to the garden does not spawn them again.
+  await page.click(".brand");
+  await wait(300);
+  await page.evaluate(() => { location.hash = "#/garden/solo-tool"; });
+  await page.waitForSelector(".pane");
+  await wait(300);
+  assert.equal((await page.$$(".pane")).length, 1);
+});
+
+ui("the header bar of a terminal makes it a default; the settings say so and list it", async () => {
+  await open("#/garden/payments-platform");
+  await page.waitForSelector(".resume-bar");
+  assert.equal((await page.$$(".pane")).length, 0, "off by default: nothing spawns");
+  await clickText(".resume-bar button", "Resume all");
+  await page.waitForSelector(".default-chip");
+  await wait(300);
+  await page.click(".default-chip");
+  await page.waitForSelector(".default-chip.on");
+  await page.click("#settings");
+  await clickText(".settings-tabs button", "Defaults");
+  await page.waitForSelector(".settings-body .recent-row");
+  const body = await text(".settings-body");
+  assert.match(body, /Spawn fresh defaults/);
+  assert.match(body, /☆ Default in a terminal's header bar/);
+  assert.match(body, /Claude Code/);
+  assert.equal(await page.$eval(".settings-body input[type=checkbox]", (b) => b.checked), false);
+  await page.click("dialog.modal[open] .modal-head .icon");
+  // Closed, it can be opened fresh from the toolbar.
+  await page.click(".pane-head .icon[title=Close]");
+  await clickText(".toolbar button", "Open defaults (1)");
+  await page.waitForSelector(".default-chip.on");
+  assert.equal(await page.evaluate(() => window.cgMockSpawned.at(-1).resume), false);
+  // Clicking the star again removes the default.
+  await page.click(".default-chip.on");
+  await page.waitForFunction(() => !document.querySelector(".default-chip.on"));
+  assert.equal(await page.$eval(".defaults-btn", (e) => e.hidden), true);
+});
