@@ -37,6 +37,9 @@ class Workspace {
     this.gardenId = gardenId;
     /** Saved records of panes that are not live: open at last quit, or closed. */
     this.saved = saved;
+    /** The garden's default terminals (how to launch them), and whether they open with it. */
+    this.defaults = [];
+    this.freshDefaults = false;
     this.onChange = () => {};
     this.panes = [];
     this.root = null;
@@ -207,7 +210,7 @@ class Workspace {
   get layoutKey() { return this.gardenId ? `cg.layout.${this.gardenId}` : null; }
 
   saveLayout() {
-    const shape = (n) => (n.pane ? n.pane.opts.key : { dir: n.dir, sizes: n.sizes, kids: n.kids.map(shape) });
+    const shape = (n) => (n.pane ? layoutId(n.pane) : { dir: n.dir, sizes: n.sizes, kids: n.kids.map(shape) });
     try { if (this.layoutKey) localStorage.setItem(this.layoutKey, JSON.stringify(this.root ? shape(this.root) : null)); } catch { /* private mode */ }
   }
 
@@ -218,8 +221,8 @@ class Workspace {
     const keys = [];
     const walk = (s) => (typeof s === "string" ? keys.push(s) : s?.kids?.forEach(walk));
     walk(shape);
-    const byKey = new Map(this.panes.map((p) => [p.opts.key, p]));
-    if (!shape || keys.length !== byKey.size || !keys.every((k) => byKey.has(k))) return;
+    const byKey = new Map(this.panes.map((p) => [layoutId(p), p]));
+    if (!shape || byKey.size !== this.panes.length || keys.length !== byKey.size || !keys.every((k) => byKey.has(k))) return;
     const build = (s) => (typeof s === "string" ? { pane: byKey.get(s) } : { dir: s.dir, sizes: [...s.sizes], kids: s.kids.map(build) });
     this.root = build(shape);
     this.render();
@@ -252,6 +255,32 @@ class Workspace {
     if (pane.el.classList.contains("max")) this.grid.classList.remove("has-max");
     this.render();
     this.saved.unshift({ ...record(pane.opts), open: false, used_at: now() });
+    this.persist();
+    this.saveLayout();
+  }
+
+  isDefault(pane) {
+    return this.defaults.some((d) => d.key === pane.opts.preset);
+  }
+
+  /** The ☆ in a pane's header: make it one of the garden's defaults, or stop that. */
+  async toggleDefault(pane) {
+    if (this.isDefault(pane)) return this.setDefaults(await api.removeDefault(this.gardenId, pane.opts.preset));
+    const key = crypto.randomUUID();
+    const list = await api.saveDefault(this.gardenId, { ...record(pane.opts), key });
+    pane.opts.preset = key;
+    this.setDefaults(list);
+    toast(this.freshDefaults
+      ? `${pane.opts.title} now opens fresh with this garden`
+      : `${pane.opts.title} is a default. To open defaults with the garden, turn on "Spawn fresh defaults" in Settings → Defaults`);
+  }
+
+  setDefaults(list) {
+    this.defaults = list;
+    for (const p of this.panes) {
+      if (!this.isDefault(p)) p.opts.preset = null;
+      p.drawDefault();
+    }
     this.persist();
     this.saveLayout();
   }
@@ -363,11 +392,14 @@ class Workspace {
 
 const inside = (r, e) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
 
+/** A default keeps its place in the tiling although each spawn is a new pane. */
+const layoutId = (pane) => pane.opts.preset || pane.opts.key;
+
 /** What to save about a pane to start it again. */
 const record = (o) => ({
   key: o.key, title: o.title, cwd: o.cwd, cwd_label: o.cwdLabel || "", worktree: o.worktree || null,
   agent: o.agent || null, profile: o.profile || null, session: o.session || null, flags: o.flags || [],
-  env: o.env || [],
+  env: o.env || [], preset: o.preset || null,
 });
 
 export { splitFlags };
@@ -441,6 +473,41 @@ export function checklistSettings() {
     h("label", { class: "check" }, box, "Open detected checklists automatically"));
 }
 
+/** Garden settings → Defaults: whether the garden spawns its default terminals fresh, and which they are. */
+export async function defaultsSettings(garden) {
+  const g = await api.garden(garden.id);
+  const box = h("input", {
+    type: "checkbox", checked: !!g.fresh_defaults,
+    onchange: () => api.setFreshDefaults(g.id, box.checked)
+      .then(() => { const ws = workspaces.get(g.id); if (ws) ws.freshDefaults = box.checked; })
+      .catch((e) => { box.checked = !box.checked; toast(errText(e), "error"); }),
+  });
+  const list = h("div", { class: "recent-list" });
+  const draw = (defaults) => list.replaceChildren(...(defaults.length ? defaults.map((d) => h("div", { class: "recent-row" },
+    agentIcon(d.agent),
+    h("div", { class: "grow recent-what" },
+      h("div", {}, h("b", {}, d.title), h("span", { class: "faint small" }, ` · ${d.cwd_label || "garden root"}`)),
+      h("div", { class: "faint small mono ellipsis" }, joinWords(d.flags || []))),
+    h("button", {
+      class: "icon", title: "No longer a default", "aria-label": `Remove ${d.title} from the defaults`,
+      onclick: () => api.removeDefault(g.id, d.key)
+        .then((next) => { workspaces.get(g.id)?.setDefaults(next); draw(next); })
+        .catch((e) => toast(errText(e), "error")),
+    }, "×"))) : [h("p", { class: "faint small" }, "No defaults yet.")]));
+  draw(g.defaults || []);
+  return h("div", { class: "card skills" },
+    h("h3", {}, "Default terminals"),
+    h("label", { class: "check" }, box, "Spawn fresh defaults"),
+    h("p", { class: "muted small" },
+      "When on, opening this garden after an app start spawns its default terminals with a new conversation instead of "
+      + "offering to resume the old ones. Earlier conversations stay under ↺ Recent."),
+    h("p", { class: "muted small" },
+      "Set the defaults in the terminals themselves: click ", h("b", {}, "☆ Default"), " in a terminal's header bar. "
+      + "Its agent, account, folder, flags and environment variables are remembered. ",
+      h("b", {}, "★ Open defaults"), " in the toolbar opens the ones that are not open."),
+    list);
+}
+
 class Pane {
   constructor(ws, opts) {
     this.ws = ws;
@@ -475,6 +542,13 @@ class Pane {
     this.fitter = new FitAddon();
     this.term.loadAddon(this.fitter);
     const body = h("div", { class: "pane-body" });
+    this.defaultChip = h("button", {
+      class: "chip toggle default-chip", hidden: !ws.gardenId,
+      onclick: () => {
+        this.defaultChip.disabled = true;
+        ws.toggleDefault(this).catch((e) => toast(errText(e), "error")).finally(() => { this.defaultChip.disabled = false; });
+      },
+    });
     this.status = h("span", { class: "pane-status live" });
     this.location = h("span", { class: "pane-at small ellipsis", hidden: true });
     this.el = h("section", { class: "pane" },
@@ -490,6 +564,7 @@ class Pane {
       this.location,
       h("span", { class: "grow" }),
       this.checklistChip,
+      this.defaultChip,
       h("button", { class: "icon", title: "Maximize", onclick: () => this.toggleMax() }, "⤢"),
       h("button", { class: "icon", title: "Close", onclick: () => this.close() }, "×")),
       body);
@@ -504,6 +579,17 @@ class Pane {
     });
     this.term.onResize(({ cols, rows }) => this.id != null && api.resize(this.id, cols, rows).catch(() => {}));
     this.drawChecklistChip();
+    this.drawDefault();
+  }
+
+  drawDefault() {
+    const on = this.ws.isDefault(this);
+    this.defaultChip.textContent = on ? "★ Default" : "☆ Default";
+    this.defaultChip.classList.toggle("on", on);
+    this.defaultChip.setAttribute("aria-pressed", String(on));
+    this.defaultChip.title = on
+      ? "A default of this garden: it can always be opened with a new conversation. Click to stop that"
+      : "Make this a default of the garden: same agent, folder and flags, always with a new conversation";
   }
 
   /**
@@ -958,11 +1044,16 @@ export async function terminalArea(garden) {
   let ws = workspaces.get(garden.id);
   if (!ws) {
     workspaces.set(garden.id, (ws = new Workspace(garden.id, garden.terminals || [])));
+    ws.fresh = [];
+    ws.entered = api.enterGarden(garden.id)
+      .then((e) => { ws.saved = e.terminals; ws.fresh = e.fresh; ws.defaults = e.defaults; ws.freshDefaults = e.fresh_defaults; })
+      .catch((e) => toast(errText(e), "error"));
     // Once per app run: clear out agent worktrees nothing uses; name those kept for their work.
-    api.sweepWorktrees(garden.id).then((kept) => {
+    ws.entered.then(() => api.sweepWorktrees(garden.id)).then((kept) => {
       if (kept.length) toast(`Agent worktrees kept (unsaved work): ${kept.map(([p, why]) => `${p} (${why})`).join("; ")}`);
     }).catch(() => {});
   }
+  await ws.entered;
 
   const [agents, initial] = await Promise.all([api.agents(), api.profiles()]);
   let profiles = initial;
@@ -1109,7 +1200,7 @@ export async function terminalArea(garden) {
   // Resuming: everything that was open at the last quit, or one recent pane.
   const fromRecord = (r) => ({
     key: r.key, session: r.session, resume: true, title: r.title, cwd: r.cwd, cwdLabel: r.cwd_label,
-    worktree: r.worktree,
+    worktree: r.worktree, preset: r.preset,
     agent: r.agent, profile: r.profile, account: r.profile ? profiles.find((p) => p.id === r.profile) : null,
     flags: r.flags || [],
     env: r.env || [],
@@ -1135,6 +1226,22 @@ export async function terminalArea(garden) {
     }
     ws.restoreLayout();
   };
+  /** Spawn defaults as new terminals: own key and session, so nothing of an earlier one is resumed. */
+  const openDefaults = async (defaults) => {
+    for (const d of defaults) {
+      try {
+        await ws.open({ ...fromRecord(d), key: null, session: null, worktree: null, resume: false, preset: d.key });
+      } catch (e) {
+        toast(errText(e), "error");
+      }
+    }
+    if (defaults.length) ws.restoreLayout();
+  };
+  const closedDefaults = () => ws.defaults.filter((d) => !ws.panes.some((p) => p.opts.preset === d.key));
+  const defaultsBtn = h("button", {
+    class: "btn defaults-btn", title: "Open this garden's default terminals with new conversations",
+    onclick: () => openDefaults(closedDefaults()),
+  });
   const ago = (t) => {
     const m = Math.round((now() - t) / 60);
     return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
@@ -1172,6 +1279,9 @@ export async function terminalArea(garden) {
   }
   const banner = h("div", { class: "resume-bar" });
   const drawResume = () => {
+    const missing = closedDefaults().length;
+    defaultsBtn.hidden = !missing;
+    defaultsBtn.textContent = `★ Open defaults (${missing})`;
     const closed = ws.saved.filter((r) => !r.open);
     recent.hidden = !closed.length;
     recent.textContent = `↺ Recent (${closed.length})`;
@@ -1198,6 +1308,7 @@ export async function terminalArea(garden) {
   const el = h("div", { class: "workspace" },
     h("div", { class: "toolbar" },
       recent,
+      defaultsBtn,
       what, launch, flagsBtn, quick, h("span", { class: "faint small" }, "in"), where.el,
       h("button", { class: "btn primary", onclick: open }, "Open"),
       h("span", { class: "grow" }),
@@ -1212,6 +1323,12 @@ export async function terminalArea(garden) {
   ws.fitAll();
   return {
     el,
+    /** Call once `el` is in the page (terminals measure themselves): spawns the defaults due now. */
+    start: () => {
+      const due = ws.fresh;
+      ws.fresh = [];
+      return openDefaults(due);
+    },
     dispose: () => {
       observer.disconnect();
       window.removeEventListener(PROFILES_CHANGED, refreshProfiles);

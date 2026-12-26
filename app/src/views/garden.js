@@ -3,7 +3,7 @@ import { h, toast, errText, setCrumbs, tile, fmt, languageBar, tokenDonut, modal
 import { cloneBoard, READY, ACTIVE } from "./cloning.js";
 import { planCard, SOURCES_HINT, LINK_HELP } from "./plant.js";
 import { skillPicker, pluginPanel } from "./skills.js";
-import { terminalArea } from "../terminals.js";
+import { terminalArea, defaultsSettings } from "../terminals.js";
 import { gardenArt } from "../art.js";
 import { setPageSettings } from "./settings.js";
 import { gardenNetworkPanel } from "./network.js";
@@ -281,6 +281,7 @@ export async function renderGarden(app, id) {
       refresh();
     }) },
     { name: "External plugins", build: () => pluginPanel(garden) },
+    { name: "Defaults", build: () => defaultsSettings(garden) },
     { name: "Network", build: () => gardenNetworkPanel(garden) },
     { name: "Garden", build: () => h("div", { class: "card skills" },
       h("h3", {}, garden.name),
@@ -304,6 +305,7 @@ export async function renderGarden(app, id) {
 
   const terms = await terminalArea(garden);
   app.append(h("div", { class: "dash" }, head, missingSlot, statsHead, statsBody, boardSlot), terms.el);
+  terms.start();
   refresh();
   if (garden.repos.some((r) => ACTIVE.has(r.status))) showBoard();
   else hideBoard();

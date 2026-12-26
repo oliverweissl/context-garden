@@ -83,6 +83,13 @@ export const api = {
   /** First prompt of each saved Claude terminal, by key. */
   terminalPreviews: (id) => invoke("terminal_previews", { id }).then((m) => m || {}),
   saveTerminals: (id, terminals) => invoke("save_terminals", { id, terminals }),
+  /** First opening of a garden in this window: { terminals, fresh }, `fresh` being the defaults to spawn now. */
+  enterGarden: (id) => invoke("enter_garden", { id }),
+  /** Garden setting: spawn the defaults with new conversations when the garden opens. */
+  setFreshDefaults: (id, on) => invoke("set_fresh_defaults", { id, on }),
+  /** Both resolve to the garden's defaults. */
+  saveDefault: (id, terminal) => invoke("save_default", { id, terminal }),
+  removeDefault: (id, key) => invoke("remove_default", { id, key }),
   /** Where each agent pane works now, by pane key (repo name or folder). */
   terminalLocations: (id, panes) => invoke("terminal_locations", { id, panes }).then((m) => m || {}),
   /** Terminal running an account's sign-in. */

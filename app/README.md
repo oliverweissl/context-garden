@@ -49,7 +49,10 @@ account has, and opens a list with Update per account (or Update all).
    garden's groups again, clones repos new in them and offers to remove repos that left
    (from the garden only, never from disk).
 4. **Terminals:** pick an agent or account and a folder from the tree, Open. Panes tile the
-   area and can be resumed later (↺ Recent).
+   area and can be resumed later (↺ Recent). Click **☆ Default** in a terminal's header bar to
+   make it a default of the garden; with **Settings → Defaults → Spawn fresh defaults** on, the
+   defaults open with the garden after an app start, each with a new conversation instead of
+   resuming the old one (which stays under ↺ Recent). **★ Open defaults** opens them any time.
 
 ## Build from source
 

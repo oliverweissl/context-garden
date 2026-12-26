@@ -358,7 +358,7 @@ th .sort .arrow { font-size: 8px; min-width: 8px; }
 .toolbar .flags { width: 190px; font-size: 12px; }
 .toolbar .env { width: 150px; font-size: 12px; }
 .launch-cmd { font-size: 12px; font-weight: 700; color: var(--text); user-select: none; }
-.toolbar .resume-pick { margin-right: 10px; }
+.toolbar .resume-pick, .toolbar .defaults-btn { margin-right: 10px; }
 .recent-list { display: flex; flex-direction: column; }
 .recent-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
 .recent-what { min-width: 0; }
@@ -402,7 +402,7 @@ th .sort .arrow { font-size: 8px; min-width: 8px; }
 .settings-body .grid { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); }
 
 /* checklists an agent gave the user (terminals.js, checklist.js) */
-.checklist-chip { flex: none; }
+.checklist-chip, .default-chip { flex: none; }
 .checklist-chip.on { animation: pop 220ms var(--spring); }
 .cl-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; }
 .cl-top { align-items: flex-start; gap: 6px; }
