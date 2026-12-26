@@ -85,6 +85,27 @@ ui("a garden page shows its statistics and the terminal toolbar", async () => {
   assert.ok(await page.$(".resume-bar"), "saved terminals offer a resume bar");
 });
 
+ui("a garden is renamed from its page; Esc and an empty name keep the old one (#107)", async () => {
+  await open("#/garden/solo-tool");
+  await page.waitForSelector(".toolbar");
+  const rename = async (name, key) => {
+    await page.click(".garden-head .rename");
+    await page.waitForSelector(".title-input");
+    await page.keyboard.type(name); // the old name is selected, so typing replaces it
+    await page.keyboard.press(key);
+    await page.waitForSelector(".garden-head h1");
+    return page.$eval(".garden-head h1", (e) => e.textContent);
+  };
+  assert.equal(await rename("dropped", "Escape"), "solo-tool");
+  assert.equal(await rename("   ", "Enter"), "solo-tool");
+  assert.equal(await rename("My tools", "Enter"), "My tools");
+  assert.match(await page.$eval("#crumbs", (e) => e.textContent), /My tools/);
+  assert.equal(new URL(page.url()).hash, "#/garden/solo-tool", "the id stays");
+  await page.click(".brand");
+  await wait(300);
+  assert.match(await page.$eval("#app", (e) => e.textContent), /My tools/);
+});
+
 ui("the logo leads to the main menu from a garden, and again when already there (#65)", async () => {
   await open("#/garden/payments-platform");
   await page.waitForSelector(".toolbar");

@@ -42,7 +42,8 @@ account has, and opens a list with Update per account (or Update all).
    login) lists its plugins with their version; Update installs a newer one (Claude Code
    and Codex).
 2. **Start a garden:** name it, paste repos, folders, GitLab groups or GitHub orgs (one per
-   line), Find repositories, Plant garden. Failed clones can be retried.
+   line), Find repositories, Plant garden. Failed clones can be retried. ✎ next to the name
+   on the garden's page renames it (its folder on disk keeps its name).
 3. **Settings → Skills:** take the recommended preset or set each skill on / manual / off.
    External plugins (any Claude Code plugin marketplace) can be added for this garden only.
    **Repositories** lists the garden's repos and adds more; **Resync groups** lists the
