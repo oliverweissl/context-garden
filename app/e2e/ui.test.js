@@ -372,6 +372,7 @@ ui("a garden's file rules are saved from its settings, and bad paths are refused
   const body = await text(".settings-body");
   assert.match(body, /credentials, other logins and the app's own files are hidden/);
   assert.match(body, /Also writable/i);
+  assert.equal(await page.$(".net-unenforced"), null, "the mock's Landlock mode is enforced");
   await page.click(".net-files summary");
   assert.match(await text(".net-files details"), /~\/\.ssh/);
   await page.type("textarea[name=files-writable]", "relative/path");

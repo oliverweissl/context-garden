@@ -16,7 +16,7 @@ export const SANDBOX_HELP = "Agent terminals of this garden run in an OS sandbox
   + "terminals started or resumed after the change; plain terminals are never sandboxed.";
 const FILES_HELP = "One full path per line (~/ for your home folder). The garden's folders, the agent's own login, "
   + "temp and the tool caches are always writable; everything else is read only. On Linux without namespace mode "
-  + "(the Landlock fallback) and on Windows hidden paths stay readable. Each repo's git hooks and git config are read only to agents, so they can't plant code your own git would run.";
+  + "(the Landlock fallback) hidden paths stay readable. Each repo's git hooks and git config are read only to agents, so they can't plant code your own git would run.";
 const HELP = "One entry per line: a hostname (api.github.com), a domain with all its subdomains "
   + "(*.github.com) or an IP range in CIDR form (10.0.0.0/8, 2001:db8::/32). No URLs, paths or ports. "
   + "Deny lists win over allow lists.";
@@ -132,6 +132,7 @@ export async function networkPanel() {
 export async function gardenNetworkPanel(garden) {
   const root = h("div", { class: "network" });
   let cfg = await api.netConfig();
+  const enforced = await api.netMode().then((m) => m.mode !== "unenforced").catch(() => true);
   const defaults = await api.netFileDefaults().catch(() => [[], []]);
 
   /** The garden's additions to what its agents may write and see. */
@@ -198,6 +199,8 @@ export async function gardenNetworkPanel(garden) {
     root.replaceChildren(
       h("label", { class: "check net-switch" }, sandbox, `Sandbox ${garden.name}'s agents`),
       h("p", { class: "faint small" }, SANDBOX_HELP),
+      enforced ? "" : h("p", { class: "small warn net-unenforced" }, "Not enforced on this system yet (Windows): agent terminals only "
+        + "get the proxy settings, so a program that ignores them is not stopped, and their files are not restricted."),
       h("h4", {}, "Network"),
       h("p", { class: "muted small" }, `Lists combined for ${garden.name}. Deny wins, then allow; anything else is asked about, `
         + "so with no list selected every connection is asked about. "
